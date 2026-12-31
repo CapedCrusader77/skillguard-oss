@@ -10,11 +10,13 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from skillguard.analysis.runtime_requirements import PythonProject, read_project
 from skillguard.core.repository_discovery import package_entry_points
 
 WORKSPACE = "/workspace"
-# Written into the disposable copy when dependencies come from a wheel.
-WHEEL_REQUIREMENTS = ".sg-requirements.txt"
+# Written into the disposable copy; the project's own files are not used, because
+# they can name other sources.
+REQUIREMENTS_FILE = ".sg-requirements.txt"
 # Where the sandbox sees the pip that SkillGuard's own environment uses.
 PIP_MOUNT = "/run/skillguard/pip"
 
@@ -30,7 +32,11 @@ class LaunchPlan:
     kind: str  # "python" or "node"
     command: list[str]
     entrypoint: str
+    # Runs with network access, so nothing here may start code of the project.
     install: list[list[str]] = field(default_factory=list)
+    # Runs code of the project, so it gets no network access.
+    build: list[list[str]] = field(default_factory=list)
+    project: PythonProject | None = None
 
 
 def plan_launch(target: Path, root: Path) -> LaunchPlan:
@@ -58,9 +64,41 @@ def plan_launch(target: Path, root: Path) -> LaunchPlan:
 
 
 def _python_plan(entry: str, root: Path) -> LaunchPlan:
-    manifest = python_manifest(root)
-    install = [_pip(manifest)] if manifest else []
-    return LaunchPlan("python", [python_command(), f"{WORKSPACE}/{entry}"], entry, install)
+    project = read_project(root)
+    command, shown = _script_command(project, root) or _module_command(entry, root)
+    return LaunchPlan("python", [python_command(), *command], shown, [_pip()] if project.requirements else [], project=project)
+
+
+def _script_command(project: PythonProject, root: Path) -> tuple[list[str], str] | None:
+    """Start the project through a command that it declares, as its users do."""
+    for name, target in project.scripts.items():
+        found = re.fullmatch(r"([\w.]+)\s*:\s*([\w.]+)", target.strip())
+        if not found:
+            continue
+        module, function = found.groups()
+        for base in (project.root / "src", project.root):
+            path = base / module.replace(".", "/")
+            if path.with_suffix(".py").is_file() or (path / "__init__.py").is_file():
+                folder = f"{WORKSPACE}/{base.relative_to(root).as_posix()}"
+                code = f"import sys; sys.argv = [{name!r}]; sys.path.insert(0, {folder!r}); from {module} import {function.split('.')[0]}; sys.exit({function}())"
+                return ["-c", code], f"{name} ({module})"
+    return None
+
+
+def _module_command(entry: str, root: Path) -> tuple[list[str], str]:
+    """Start a file, as part of its package when it belongs to one.
+
+    Relative imports only work inside a package.
+    """
+    base = (root / entry).parent
+    while base != root and (base / "__init__.py").is_file():
+        base = base.parent
+    parts = (root / entry).relative_to(base).with_suffix("").parts
+    if len(parts) < 2 or not all(part.isidentifier() for part in parts):
+        return [f"{WORKSPACE}/{entry}"], entry
+    folder = f"{WORKSPACE}/{base.relative_to(root).as_posix()}"
+    code = f"import runpy, sys; sys.path.insert(0, {folder!r}); runpy.run_module({'.'.join(parts)!r}, run_name='__main__', alter_sys=True)"
+    return ["-c", code], entry
 
 
 def python_command() -> str:
@@ -79,7 +117,7 @@ def pip_folder() -> Path | None:
     return Path(spec.origin).resolve().parent if spec and spec.origin else None
 
 
-def _pip(arguments: list[str]) -> list[str]:
+def _pip() -> list[str]:
     if pip_folder():
         pip = [PIP_MOUNT]
     else:
@@ -87,23 +125,10 @@ def _pip(arguments: list[str]) -> list[str]:
         spec = importlib.util.find_spec("ensurepip")
         bundled = sorted(Path(spec.origin).resolve().parent.glob("_bundled/pip-*.whl")) if spec and spec.origin else []
         pip = [f"{bundled[-1]}/pip"] if bundled else ["-m", "pip"]
-    return [python_command(), *pip, "install", "--no-cache-dir", "--disable-pip-version-check", "--target", f"{WORKSPACE}/.deps", *arguments]
-
-
-def python_manifest(root: Path) -> list[str] | None:
-    """pip arguments that install what the project declares."""
-    if (root / "requirements.txt").exists():
-        return ["-r", f"{WORKSPACE}/requirements.txt"]
-    if (root / "pyproject.toml").exists() or (root / "setup.py").exists():
-        return [WORKSPACE]
-    for requirements in sorted(root.rglob("requirements.txt")):
-        if ".git" not in requirements.parts:
-            return ["-r", f"{WORKSPACE}/{requirements.relative_to(root).as_posix()}"]
-    for project in sorted(root.rglob("pyproject.toml")):
-        if ".git" not in project.parts:
-            folder = project.parent.relative_to(root).as_posix()
-            return [f"{WORKSPACE}/{folder}" if folder != "." else WORKSPACE]
-    return None
+    return [
+        python_command(), *pip, "install", "--no-cache-dir", "--disable-pip-version-check",
+        "--only-binary", ":all:", "--target", f"{WORKSPACE}/.deps", "-r", f"{WORKSPACE}/{REQUIREMENTS_FILE}",
+    ]
 
 
 def _python_entry(root: Path) -> str | None:
@@ -137,18 +162,9 @@ def _wheel_plan(root: Path) -> LaunchPlan | None:
     if script is None:
         raise LaunchError("The package has no command to start")
     name, module, function = script.groups()
+    project = read_project(root)
     code = f"import sys; sys.argv = [{name!r}]; from {module} import {function.split('.')[0]}; sys.exit({function}())"
-    return LaunchPlan("python", [python_command(), "-c", code], f"{name} ({module})", [_pip(["-r", f"{WORKSPACE}/{WHEEL_REQUIREMENTS}"])])
-
-
-def wheel_requirements(root: Path) -> str | None:
-    """Requirements of an unpacked wheel, without the ones of optional extras."""
-    metadata = next(iter(sorted(root.glob("*.dist-info/METADATA"))), None)
-    if metadata is None:
-        return None
-    headers = metadata.read_text(encoding="utf-8", errors="ignore").partition("\n\n")[0]
-    found = re.findall(r"^Requires-Dist:\s*(.+)$", headers, re.M)
-    return "\n".join(item.strip() for item in found if "extra ==" not in item) + "\n"
+    return LaunchPlan("python", [python_command(), "-c", code], f"{name} ({module})", [_pip()] if project.requirements else [], project=project)
 
 
 # ------------------------------------------------------------------------ Node.js
@@ -188,8 +204,7 @@ def _node_plan(root: Path) -> LaunchPlan | None:
         install = [_npm("install", "--omit=dev", "--ignore-scripts")] if has_dependencies else []
         return LaunchPlan("node", [_node(), f"{WORKSPACE}/{present}"], present, install)
     if entries and "build" in scripts:
-        install = [_npm("install", "--ignore-scripts"), _npm("run", "build")]
-        return LaunchPlan("node", [_node(), f"{WORKSPACE}/{entries[0]}"], entries[0], install)
+        return LaunchPlan("node", [_node(), f"{WORKSPACE}/{entries[0]}"], entries[0], [_npm("install", "--ignore-scripts")], [_npm("run", "build")])
     plain = next((name for name in ("server.js", "index.js", "server.mjs", "index.mjs", "src/index.js") if (root / name).is_file()), None)
     if plain:
         return LaunchPlan("node", [_node(), f"{WORKSPACE}/{plain}"], plain, [_npm("install", "--omit=dev", "--ignore-scripts")] if has_dependencies else [])

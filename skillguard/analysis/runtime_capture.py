@@ -33,7 +33,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from skillguard import __version__
-from skillguard.analysis.runtime_launch import PIP_MOUNT, WHEEL_REQUIREMENTS, LaunchError, LaunchPlan, pip_folder, plan_launch, wheel_requirements
+from skillguard.analysis.runtime_launch import PIP_MOUNT, REQUIREMENTS_FILE, LaunchError, LaunchPlan, pip_folder, plan_launch
+from skillguard.analysis.runtime_requirements import PythonProject
 from skillguard.core.credentials import redact
 from skillguard.core.sensitive_paths import is_credential_store, is_sensitive_path
 
@@ -385,37 +386,53 @@ class RuntimeCapture:
     @classmethod
     def _install_dependencies(cls, bwrap: str, sandbox_root: Path, plan: LaunchPlan) -> str | None:
         """Install declared dependencies; returns a reason when that failed."""
-        if not plan.install:
-            return None
-        if plan.kind == "python":
-            deps_dir = sandbox_root / ".deps"
-            deps_dir.mkdir(parents=True, exist_ok=True)
-            cls._open_up(str(deps_dir), 0o777)
-            requirements = wheel_requirements(sandbox_root)
-            if requirements is not None:
-                (sandbox_root / WHEEL_REQUIREMENTS).write_text(requirements, encoding="utf-8")
+        notes = []
+        if plan.project:
+            packages = sandbox_root / ".deps"
+            packages.mkdir(parents=True, exist_ok=True)
+            cls._open_up(str(packages), 0o777)
+            (sandbox_root / REQUIREMENTS_FILE).write_text("".join(f"{line}\n" for line in plan.project.requirements), encoding="utf-8")
+            if plan.project.skipped:
+                notes.append(f"Not installed, because only packages from PyPI are: {', '.join(plan.project.skipped[:5])}")
 
         deadline = time.monotonic() + INSTALL_TIMEOUT_SECONDS
-        for step in plan.install:
+        for step, network in [*((step, True) for step in plan.install), *((step, False) for step in plan.build)]:
+            action = "Dependency installation" if network else "The build"
             try:
                 result = subprocess.run(
-                    cls._sandbox_network_command(bwrap, sandbox_root, step),
+                    cls._sandbox_network_command(bwrap, sandbox_root, step) if network else cls._sandbox_command(bwrap, sandbox_root, step),
                     cwd=str(sandbox_root),
                     capture_output=True,
                     text=True,
                     errors="replace",
                     timeout=max(1.0, deadline - time.monotonic()),
-                    env=cls._sandbox_environment(step, network=True),
+                    env=cls._sandbox_environment(step, network=network),
                 )
             except subprocess.TimeoutExpired:
-                return f"Dependency installation exceeded {INSTALL_TIMEOUT_SECONDS}s"
+                return f"{action} exceeded {INSTALL_TIMEOUT_SECONDS}s"
             except OSError as exc:
-                return f"Dependency installation could not start: {exc}"
+                return f"{action} could not start: {exc}"
             if result.returncode != 0:
                 errors = [line.strip() for line in result.stderr.splitlines() if line.strip()]
                 reason = next((line for line in errors if line.startswith(("ERROR:", "npm error"))), errors[-1] if errors else "unknown error")
-                return f"Dependency installation failed: {reason[:300]}"
-        return None
+                if "from versions: none" in reason or "No matching distribution" in reason:
+                    reason += ". Packages without a wheel are not built here, because that would run their code with network access"
+                return f"{action} failed: {reason[:400]}"
+        if plan.project and plan.project.name:
+            cls._announce(plan.project, packages)
+        return ". ".join(notes) or None
+
+    @staticmethod
+    def _announce(project: PythonProject, packages: Path) -> None:
+        """Let ``importlib.metadata.version("its-own-name")`` work, as after an installation."""
+        name = re.sub(r"[^\w.]+", "_", project.name)[:100]
+        folder = packages / f"{name}-0.dist-info"
+        try:
+            folder.mkdir()
+            version = re.sub(r"[^\w.+!-]", "", project.version)[:50] or "0"
+            (folder / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+        except OSError:
+            pass  # the tool reports a missing version itself
 
     @staticmethod
     def _system_mounts(inner_command: list[str]) -> list[str]:
