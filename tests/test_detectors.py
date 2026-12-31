@@ -140,8 +140,10 @@ const key = process.env.API_KEY;
     # 2. fs.readFile (FIL101)
     # 3. fetch (NET101)
     # 4. process.env (SEC102)
-    assert len(findings) == 4
+    # 5. rm -rf / (FIL006)
+    assert len(findings) == 5
     ids = {f.id for f in findings}
+    assert "FIL006" in ids
     assert "CMD101" in ids
     assert "FIL101" in ids
     assert "NET101" in ids

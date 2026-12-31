@@ -212,7 +212,7 @@ def _repository_table(repositories: list[RepositoryReport], nouns: tuple[str, st
         for label, number in ((nouns[0].capitalize(), False), ("Verdict", False), ("Trust", True), ("High or critical", True), ("Type", False))
     )
     return (
-        f'<section class="block"><header><h2>{plural(len(repositories), *nouns)}</h2><p>Choose one to see its findings.</p></header>'
+        f'<section class="block" id="overview" data-nav="All {nouns[1]}"><header><h2>{plural(len(repositories), *nouns)}</h2><p>Choose one to see its findings.</p></header>'
         f'<div class="table-scroll"><table class="stack" data-sortable><thead><tr>{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
     )
 
@@ -230,7 +230,7 @@ def _repository(index: int, repository: RepositoryReport, several: bool) -> str:
     if several:
         heading = (
             f'<section class="block"><header><h2>{e(repository.name)}</h2>{verdict_tag(repository.verdict)}</header>'
-            f'<p class="muted small">{e(repository.path)}</p>'
+            + (f'<p class="muted small">{e(shown)}</p>' if (shown := _shown_path(repository)) != repository.name else "")
             + (f'<ul class="reasons">{"".join(f"<li>{e(reason)}</li>" for reason in repository.verdict_reasons)}</ul>' if repository.verdict_reasons else "")
             + "</section>"
         )
@@ -243,6 +243,13 @@ def _repository(index: int, repository: RepositoryReport, several: bool) -> str:
         _coverage_block(prefix, repository),
     ]
     return f'<div class="repo" id="repo-{index}">{"".join(parts)}</div>'
+
+
+def _shown_path(repository: RepositoryReport) -> str:
+    """Reports get shared, so a full path, with someone's name in it, stays out."""
+    if Path(repository.path).is_absolute():
+        return repository.relative_root or "The scanned folder itself"
+    return repository.path
 
 
 def _findings_block(prefix: str, findings: list[Finding], repository: RepositoryReport) -> str:

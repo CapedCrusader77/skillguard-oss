@@ -42,7 +42,7 @@ def test_every_rule_id_used_in_the_source_is_in_the_catalog():
     import re
     package = Path(__file__).parent.parent / "skillguard"
     source = "\n".join(p.read_text(encoding="utf-8") for p in package.rglob("*.py") if p.name != "rules.py")
-    used = set(re.findall(r'"((?:CMD|EXE|FIL|NET|SEC|TNT|DEP|DKR|GHA|AGT|MCP|COV)\d{3})"', source))
+    used = set(re.findall(r'"((?:CMD|EXE|FIL|NET|SEC|TNT|DEP|DKR|GHA|AGT|MCP|PER|COV)\d{3})"', source))
     assert used == set(RULES)
 
 

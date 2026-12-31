@@ -4,6 +4,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from skillguard.app import app
+from skillguard.core.rules import RULES
 
 runner = CliRunner()
 
@@ -52,8 +53,8 @@ def execute():
 
     result = runner.invoke(app, ["scan", str(unsafe_file), "--output", str(report_file)])
 
-    # Risk score: Popen (15) + shell=True (15) = 30 -> MEDIUM (Exit 0)
-    assert result.exit_code == 0
+    # Deleting "/" is critical, so the verdict is dangerous and the scan fails.
+    assert result.exit_code == 1
     assert "subprocess" in result.stdout
     assert "shell" in result.stdout
     assert "1 project (" in result.stdout
@@ -64,9 +65,9 @@ def execute():
     with open(report_file) as f:
         data = json.load(f)
 
-    assert data["score"] == 30
-    assert data["risk"] == "MEDIUM"
-    assert len(data["findings"]) == 2
+    # Popen (15) + shell=True (15) + "rm -rf /"
+    assert data["score"] == 30 + RULES["FIL006"].weight
+    assert {f["id"] for f in data["findings"]} == {"CMD001", "CMD005", "FIL006"}
 
 def test_cli_scan_multi_language(tmp_path: Path):
     # Create a mock multi-language repo structure

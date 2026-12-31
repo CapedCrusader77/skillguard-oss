@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 from skillguard.analysis.claim_extractor import RuleBasedClaimExtractor
-from skillguard.analysis.context_analyzer import ContextAnalyzer, ProjectContext
 from skillguard.analysis.llm_providers.base_provider import parse_assessment
 from skillguard.analysis.llm_providers.ollama_provider import OllamaProvider
 from skillguard.analysis.project_profiler import ProjectProfiler, ProjectType
@@ -45,7 +44,6 @@ def test_parent_directory_named_skillguard_does_not_change_the_profile(tmp_path:
     (project / "package.json").write_text('{"dependencies": {"react": "18"}}', encoding="utf-8")
 
     assert ProjectProfiler().profile_project(project) == ProjectType.FRONTEND
-    assert ContextAnalyzer().analyze_context(project) != ProjectContext.SECURITY_SCANNER
 
 
 def test_clone_directories_do_not_trigger_the_self_scan_profile():

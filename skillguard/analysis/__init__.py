@@ -1,6 +1,5 @@
 from skillguard.analysis.behavior_analyzer import BehaviorAnalyzer
 from skillguard.analysis.claim_extractor import BaseClaimExtractor, RuleBasedClaimExtractor
-from skillguard.analysis.context_analyzer import ContextAnalyzer, ProjectContext
 from skillguard.analysis.models import (
     AccessMode,
     BehaviorProfile,
@@ -29,13 +28,11 @@ __all__ = [
     "ClaimProfile",
     "ClaimState",
     "ClaimedCategory",
-    "ContextAnalyzer",
     "EvaluationReport",
     "FunctionClaim",
     "ManifestClaim",
     "MismatchFinding",
     "ProjectClaims",
-    "ProjectContext",
     "ProjectProfiler",
     "ProjectType",
     "ResourceClaim",

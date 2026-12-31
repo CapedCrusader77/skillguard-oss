@@ -5,6 +5,7 @@ from pathlib import Path
 
 from skillguard.core.files import relative_path
 from skillguard.core.sensitive_paths import is_credential_store
+from skillguard.core.startup_paths import deleted_folder, is_startup_command, location, written_paths
 from skillguard.models.finding import Finding, make_finding
 
 _SHELL = r"(?:sudo\s+(?:-\S+\s+)*)?(?:/(?:usr/)?bin/)?(?:env\s+)?(?:ba|z|da|k)?sh\b"
@@ -68,13 +69,21 @@ class ShellScanner:
             if RE_REVERSE_SHELL.search(line):
                 add("CMD301", number, "Reverse shell pattern detected")
             self._uploads(line, number, add)
-            if _RE_DELETE.search(line):
+            folder = deleted_folder(line)
+            if folder:
+                add("FIL006", number, f"Deletes {folder} and everything in it")
+            elif _RE_DELETE.search(line):
                 add("FIL005", number, "rm -r deletes a directory tree")
+            changed = next(((path, found) for path in written_paths(line) if (found := location(path))), None)
+            if changed:
+                add(changed[1].rule_id, number, f"Writes to {changed[0]}, {changed[1].what}", severity=changed[1].severity)
+            elif is_startup_command(line):
+                add("PER001", number, "Runs a command that makes a program start by itself later")
             if _RE_EVAL.search(line):
                 add("EXE001", number, "eval runs a command built at runtime")
-            location = next((word for word in _RE_WORD.findall(line) if is_credential_store("/" + word.lstrip("/"))), None)
-            if location:
-                add("SEC003", number, f"Credential location referenced: {location}")
+            store = next((word for word in _RE_WORD.findall(line) if is_credential_store("/" + word.lstrip("/"))), None)
+            if store:
+                add("SEC003", number, f"Credential location referenced: {store}")
         return findings
 
     @staticmethod

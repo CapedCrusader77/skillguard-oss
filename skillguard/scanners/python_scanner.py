@@ -129,6 +129,7 @@ def scan_file(file_path: Path, project_root: Path) -> list[Finding]:
     from skillguard.scanners.command_detector import CommandDetector
     from skillguard.scanners.file_detector import FileDetector
     from skillguard.scanners.network_detector import NetworkDetector
+    from skillguard.scanners.persistence_detector import PersistenceDetector
     from skillguard.scanners.python_dataflow import DataFlowAnalyzer
     from skillguard.scanners.secret_detector import SecretDetector
 
@@ -145,7 +146,7 @@ def scan_file(file_path: Path, project_root: Path) -> list[Finding]:
         return [make_finding("COV001", shown_path, 1, f"Python file could not be parsed: {type(e).__name__}")]
 
     findings: list[Finding] = []
-    for detector_type in (CommandDetector, CodeExecutionDetector, FileDetector, NetworkDetector, SecretDetector):
+    for detector_type in (CommandDetector, CodeExecutionDetector, FileDetector, NetworkDetector, SecretDetector, PersistenceDetector):
         detector = detector_type(file_path, project_root)
         try:
             detector.visit(tree)

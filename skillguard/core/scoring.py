@@ -1,6 +1,5 @@
 from pathlib import Path
 
-from skillguard.analysis.context_analyzer import ContextAnalyzer, ProjectContext
 from skillguard.core.rules import RULES
 from skillguard.models.finding import Finding
 from skillguard.models.risk import RiskLevel, get_risk_level
@@ -16,24 +15,8 @@ def calculate_score(findings: list[Finding], repo_path: Path | None = None) -> i
     """
     security_findings = [f for f in findings if f.severity.upper() in {"HIGH", "CRITICAL"}]
 
-    # 1. Determine project context
-    project_context = ProjectContext.GENERIC
-    if repo_path:
-        try:
-            project_context = ContextAnalyzer().analyze_context(repo_path)
-        except Exception:
-            pass
-
-    # Filesystem rule IDs to exempt if scanned repository is a security scanner or CLI tool
-    filesystem_exempt_ids = {
-        "FIL001", "FIL002", "FIL003", "FIL004",  # Python
-        "FIL101", "FIL102", "FIL103"              # JS/TS
-    }
-
     counts = {}
     for f in security_findings:
-        if project_context in {ProjectContext.SECURITY_SCANNER, ProjectContext.CLI_TOOL} and f.id in filesystem_exempt_ids:
-            continue
         counts[f.id] = counts.get(f.id, 0) + 1
 
     total_score = 0

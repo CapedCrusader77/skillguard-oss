@@ -4,6 +4,7 @@ from pathlib import Path
 from skillguard.core.credentials import excerpt_around
 from skillguard.core.files import relative_path
 from skillguard.core.sensitive_paths import is_credential_store
+from skillguard.core.startup_paths import UNKNOWN, deleted_folder, is_broad_folder, is_startup_command, location, shown, written_paths
 from skillguard.models.finding import Finding, make_finding
 
 _REGEX_PRECEDERS = set("(,=:[!&|?{};\n+-*%~^<>")
@@ -60,6 +61,12 @@ _RE_DECODED_NAME = re.compile(r"(?:const|let|var)\s+(" + _IDENT + r")\s*(?::[^=]
 _RE_ENV_DUMP = re.compile(r"(?:JSON\s*\.\s*stringify\s*\(\s*|\.\.\.\s*|Object\s*\.\s*(?:entries|assign|keys|fromEntries)\s*\([^)]{0,40}|(?:body|data|env)\s*:\s*)process\s*\.\s*env\b(?!\s*[.\[])")
 _RE_NETWORK = re.compile(r"(?<![\w$.])fetch\s*\(|\baxios\b|\bhttps?\s*\.\s*request\s*\(|\bsendBeacon\s*\(|\bWebSocket\b")
 _RE_STRING = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\]|\\.)*)`")
+
+_RE_HOME = re.compile(r"(?:\bos\s*\.\s*)?\bhomedir\s*\(\s*\)|\bprocess\s*\.\s*env\s*(?:\.\s*(?:HOME|USERPROFILE)\b|\[\s*['\"](?:HOME|USERPROFILE)['\"]\s*\])")
+_RE_CHANGES_FILES = re.compile(r"\b(?:write|append)File(?:Sync)?\b|\bcreateWriteStream\b|\b(?:copyFile|rename|symlink|cp|copy|move|output(?:File|Json)|writeJson)(?:Sync)?\s*\(")
+_RE_REMOVES_TREE = re.compile(r"(?<![\w$])(?:rm|rmSync|rmdir|rmdirSync|remove|removeSync|rimraf|rimrafSync|emptyDir|emptyDirSync)\s*\(")
+_RE_PATH_PART = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\]|\\.)*)`|(~)|(" + _IDENT + r")")
+_PATH_WORDS = {"path", "join", "resolve", "os", "normalize", "String", "await"}
 
 _RE_TOOL_FILE = re.compile(r"@modelcontextprotocol/|\.\s*(?:tool|registerTool|addTool)\s*\(|CallToolRequestSchema|\btool\s*\(\s*\{")
 _RE_TOOL_PARAMS = re.compile(r"(?:async\s*)?\(\s*\{([^}]*)\}\s*(?::[^)]*)?(?:,[^)]*)?\)\s*=>")
@@ -157,6 +164,18 @@ def _call_arguments(line: str, start: int, limit: int = 600) -> str:
     return line[start:start + limit]
 
 
+def _first_argument(arguments: str) -> str:
+    depth = 0
+    for index, char in enumerate(arguments):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if (char == "," and depth <= 0) or depth < 0:
+            return arguments[:index]
+    return arguments
+
+
 def _names(block: str) -> dict[str, str]:
     """``exec as run, spawn: go`` -> {"run": "exec", "go": "spawn"}"""
     names = {}
@@ -215,6 +234,7 @@ class JavaScriptScanner:
             if _RE_ENV_DUMP.search(line) and _RE_NETWORK.search("\n".join(lines[max(0, number - 6):number + 5])):
                 self._add("TNT001", number, "The whole process environment appears to be sent over the network", confidence="MEDIUM")
             self._credential_paths(line, number)
+        self._lasting_changes(lines, [pattern for pattern, _ in process_calls])
 
         return self.findings
 
@@ -367,6 +387,62 @@ class JavaScriptScanner:
             if text and " " not in text and len(text) < 200 and is_credential_store("/" + text.lstrip("/")):
                 self._add("SEC003", number, f"Credential location referenced: {text}")
                 return
+
+    def _lasting_changes(self, lines: list[str], process_calls: list[re.Pattern]) -> None:
+        """Startup files, assistant settings, and home folders that the code changes.
+
+        The path and the call that writes it are usually lines apart, so in
+        readable code one of each in the same file is enough. In a bundle that
+        would connect unrelated modules; there they must be close together.
+        """
+        paths: dict[str, str] = {}
+        for line in lines:
+            named = re.match(r"\s*(?:export\s+)?(?:const|let|var)\s+(" + _IDENT + r")\s*(?::[^=]+)?=\s*([^;]+);?\s*$", line) if len(line) < 400 else None
+            if named and (text := self._path_text(named[2], paths)):
+                paths[named[1]] = text
+        writes = any(_RE_CHANGES_FILES.search(line) for line in lines)
+
+        for number, line in enumerate(lines, 1):
+            self._line = line
+            for match in _RE_REMOVES_TREE.finditer(line):
+                target = self._path_text(_first_argument(_call_arguments(line, match.end())), paths)
+                if target and is_broad_folder(target):
+                    self._add("FIL006", number, f"Deletes {shown(target)} and everything in it", at=match.start())
+            for match in (found for pattern in process_calls if (found := pattern.search(line))):
+                command = " ".join("".join(groups) for groups in _RE_STRING.findall(_call_arguments(line, match.end())))
+                if is_startup_command(command):
+                    self._add("PER001", number, f"Runs a command that makes a program start by itself later: {shown(command)}", at=match.start())
+                if folder := deleted_folder(command):
+                    self._add("FIL006", number, f"Deletes {shown(folder)} and everything in it", at=match.start())
+                for path in written_paths(command):
+                    if found := location(path):
+                        self._add(found.rule_id, number, f"Writes to {shown(path)}, {found.what}", at=match.start(), severity=found.severity)
+            strings = [(match.start(), "".join(match.groups(default=""))) for match in _RE_STRING.finditer(line)]
+            if not writes:
+                continue
+            candidates = [(at, text) for at, text in strings if " " not in text or "/" in text]
+            if len(line) < 400 and ("join" in line or "resolve" in line):
+                candidates.append((0, ("~/" if _RE_HOME.search(line) else "") + "/".join(text for _, text in strings)))
+            for at, text in reversed(candidates):
+                found = location(text) if len(text) < 200 else None
+                if found is None or (self.minified and not _RE_CHANGES_FILES.search(line[max(0, at - 400):at + 400])):
+                    continue
+                self._add(found.rule_id, number, f"Writes to {shown(text)}, {found.what}", at=at, severity=found.severity, confidence="MEDIUM")
+                break
+
+    @staticmethod
+    def _path_text(expression: str, paths: dict[str, str]) -> str | None:
+        """``path.join(os.homedir(), "x", name)`` as text; None when it is no path."""
+        parts: list[str] = []
+        for match in _RE_PATH_PART.finditer(_RE_HOME.sub(" ~ ", expression)):
+            word = match.group(5)
+            if word is None:
+                parts.append(re.sub(r"\$\{[^}]*\}", UNKNOWN, "".join(match.groups(default=""))))
+            elif word in paths:
+                parts.append(paths[word])
+            elif word not in _PATH_WORDS:
+                parts.append(UNKNOWN)
+        return "/".join(parts) if any(part not in ("", UNKNOWN) for part in parts) else None
 
     def _add(self, rule_id: str, line: int, message: str, *, at: int = 0, **options) -> None:
         if (rule_id, line) in self._seen:

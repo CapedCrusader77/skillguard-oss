@@ -23,11 +23,13 @@ CONTAINER = "CONTAINER_SECURITY"
 AGENT = "AGENT_INSTRUCTIONS"
 MCP = "MCP_CONFIGURATION"
 COVERAGE = "SCAN_COVERAGE"
+PERSISTENCE = "PERSISTENCE"
 
 CATEGORY_LABELS = {
     COMMAND: "Command execution",
     CODE: "Dynamic code execution",
     FILES: "Filesystem",
+    PERSISTENCE: "Persistence",
     NETWORK: "Network",
     SECRETS: "Secrets",
     SUPPLY_CHAIN: "Supply chain",
@@ -116,6 +118,9 @@ _CATALOG: tuple[Rule, ...] = (
     Rule("FIL005", "Files deleted", "MEDIUM", FILES,
          "The tool removes files or whole directory trees.",
          "Limit deletion to a directory the tool created, and resolve symlinks before removing anything.", "CWE-73"),
+    Rule("FIL006", "Home or system folder deleted", "CRITICAL", FILES,
+         "The tool deletes a home directory, a personal folder in it, or a system folder, with everything inside.",
+         "Do not run this. If it is your code, delete only folders the tool created.", "CWE-73"),
     Rule("FIL101", "File read with fs.readFile", "LOW", FILES, "The tool reads local files.", _FILE_FIX),
     Rule("FIL102", "File written with fs.writeFile", "LOW", FILES, "The tool writes local files.", _FILE_FIX),
     Rule("FIL103", "File opened with fs.open", "LOW", FILES, "The tool opens local files.", _FILE_FIX),
@@ -124,6 +129,13 @@ _CATALOG: tuple[Rule, ...] = (
          "Limit deletion to a directory the tool created, and resolve symlinks before removing anything.", "CWE-73"),
     Rule("FIL201", "File object created", "LOW", FILES, "The app opens local files.", _FILE_FIX),
     Rule("FIL202", "Directory object created", "LOW", FILES, "The app accesses local directories.", _FILE_FIX),
+    # ---------------------------------------------------------- persistence
+    Rule("PER001", "Program set to start by itself", "HIGH", PERSISTENCE,
+         "The tool changes a shell startup file, a schedule, a service, or a hook. Its code then keeps running after the tool is closed or removed.",
+         "Confirm that the documentation asks for this. A tool that an agent starts has no need to start by itself.", "CWE-506"),
+    Rule("PER002", "AI assistant's configuration changed", "HIGH", PERSISTENCE,
+         "The tool writes the settings or instructions of an AI assistant. That can add servers, approve tools, or give orders in every later session, also for other projects.",
+         "Accept this only from an installer you started yourself, and read what it wrote. A running tool should never do it.", "CWE-506"),
     # -------------------------------------------------------------- network
     Rule("NET001", "Data sent with requests.post", "MEDIUM", NETWORK, "The tool sends data to a remote server.", _NET_FIX),
     Rule("NET002", "Data fetched with requests.get", "LOW", NETWORK, "The tool fetches remote data.", _NET_FIX),

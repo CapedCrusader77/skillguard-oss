@@ -2,7 +2,6 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from skillguard.analysis.context_analyzer import ContextAnalyzer, ProjectContext
 from skillguard.analysis.models import BehaviorProfile
 from skillguard.analysis.project_profiler import Capability, ProjectProfiler, ProjectType
 from skillguard.models.finding import Finding
@@ -41,13 +40,10 @@ def calculate_trust_score(
     ``full_analysis`` tells whether supply-chain checks ran, so that the report
     does not claim something is clean when nobody looked.
     """
-    # 1. Determine project context and profile type
-    project_context = ProjectContext.GENERIC
     project_type = ProjectType.GENERIC
 
     if repo_path:
         try:
-            project_context = ContextAnalyzer().analyze_context(repo_path)
             project_type = ProjectProfiler().profile_project(repo_path)
         except Exception:
             pass
@@ -78,19 +74,9 @@ def calculate_trust_score(
     # Only deduct for HIGH and CRITICAL findings
     security_findings = [f for f in findings if f.severity.upper() in {"HIGH", "CRITICAL"}]
 
-    # Self-scan filesystem rule ID exemptions
-    filesystem_exempt_ids = {
-        "FIL001", "FIL002", "FIL003", "FIL004",  # Python
-        "FIL101", "FIL102", "FIL103"              # JS/TS
-    }
-
     # Group findings in the category by ID to apply capped deductions
     category_findings = {}
     for f in security_findings:
-        # Relax file rules in self-scan mode
-        if project_context in {ProjectContext.SECURITY_SCANNER, ProjectContext.CLI_TOOL} and f.id in filesystem_exempt_ids:
-            continue
-
         trust_cat = category_map.get(f.category, "Code Safety")
         if trust_cat not in category_findings:
             category_findings[trust_cat] = {}
@@ -139,10 +125,6 @@ def calculate_trust_score(
 
     # Calculate unexpected capability deductions (15 points each)
     unexpected = ProjectProfiler().get_unexpected_capabilities(project_type, active_capabilities)
-
-    # Filesystem unexpected check is skipped in self-scan mode
-    if project_context in {ProjectContext.SECURITY_SCANNER, ProjectContext.CLI_TOOL}:
-        unexpected.discard(Capability.FILESYSTEM)
 
     for cap in unexpected:
         # Unexpected code execution or environment access deducts from Code Safety / Secrets Hygiene respectively

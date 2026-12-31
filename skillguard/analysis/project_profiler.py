@@ -9,6 +9,7 @@ class ProjectType(str, Enum):
     CLI = "CLI Tool"
     SECURITY_SCANNER = "Security Scanner"
     MCP_SERVER = "MCP Server"
+    SKILL = "Agent Skill"
     BROWSER_EXTENSION = "Browser Extension"
     BLOCKCHAIN = "Blockchain Project"
     GENERIC = "Generic"
@@ -29,6 +30,7 @@ EXPECTED_CAPABILITIES: dict[ProjectType, set[Capability]] = {
     ProjectType.CLI: {Capability.FILESYSTEM, Capability.ENVIRONMENT, Capability.COMMAND, Capability.GIT},
     ProjectType.SECURITY_SCANNER: {Capability.FILESYSTEM, Capability.ENVIRONMENT, Capability.GIT},
     ProjectType.MCP_SERVER: {Capability.NETWORK, Capability.ENVIRONMENT, Capability.FILESYSTEM},
+    ProjectType.SKILL: {Capability.NETWORK, Capability.FILESYSTEM, Capability.ENVIRONMENT},
     ProjectType.BROWSER_EXTENSION: {Capability.NETWORK},
     ProjectType.BLOCKCHAIN: {Capability.NETWORK, Capability.ENVIRONMENT, Capability.DATABASE},
     ProjectType.GENERIC: {Capability.NETWORK, Capability.FILESYSTEM, Capability.ENVIRONMENT},
@@ -41,6 +43,9 @@ class ProjectProfiler:
         # 1. Self-scan: only the project's own directory name counts
         if "skillguard" in root_dir.resolve().name.lower():
             return ProjectType.SECURITY_SCANNER
+
+        if (root_dir / "SKILL.md").is_file():
+            return ProjectType.SKILL
 
         # 2. Check for Manifest.json (Browser extension)
         manifest_path = root_dir / "manifest.json"

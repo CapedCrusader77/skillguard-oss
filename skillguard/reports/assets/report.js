@@ -92,7 +92,9 @@
   let observer;
   const buildNavigation = (scope) => {
     if (!nav) return;
-    nav.replaceChildren(...$$(".block[data-nav]", scope).map((block) => {
+    // The list of projects belongs to no single project.
+    const blocks = [...$$("#overview"), ...$$(".block[data-nav]", scope)];
+    nav.replaceChildren(...blocks.map((block) => {
       const link = document.createElement("a");
       link.href = `#${block.id}`;
       link.textContent = block.dataset.nav;
@@ -106,7 +108,7 @@
         for (const link of nav.children) link.setAttribute("aria-current", String(link.hash === `#${entry.target.id}`));
       }
     }, { rootMargin: "-20% 0px -70% 0px" });
-    for (const block of $$(".block[data-nav]", scope)) observer.observe(block);
+    for (const block of blocks) observer.observe(block);
   };
 
   for (const link of $$("[data-repo] a")) {
@@ -121,7 +123,8 @@
   const openLinked = () => {
     const target = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
     const repo = target?.closest(".repo");
-    select(repo?.id);
+    // Going back to the list of projects keeps the chosen one open.
+    if (repo || !target) select(repo?.id);
     if (target?.matches(".finding")) {
       target.dispatchEvent(new CustomEvent("reveal", { bubbles: true }));
       target.open = true;
@@ -129,6 +132,7 @@
     }
   };
   addEventListener("hashchange", openLinked);
+  select();
   openLinked();
 
   /* Copy a finding as text for an issue or a chat. */
