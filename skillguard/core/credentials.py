@@ -41,6 +41,18 @@ ASSIGNMENT_PATTERN = re.compile(
 # NAME=value without quotes, as written in .env files
 ENV_LINE_PATTERN = re.compile(r"^(?:export\s+)?(?P<name>[A-Za-z_]\w{1,60})\s*=\s*(?P<value>[^\s\"'$#{}]{8,})\s*(?:#.*)?$")
 
+# Set on many computers for other programs. A tool that reads one without
+# saying so is not looking for its own settings.
+_COMMON_VARIABLES = frozenset("""
+ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AZURE_CLIENT_SECRET
+CLAUDE_CODE_OAUTH_TOKEN CLOUDFLARE_API_TOKEN DATABASE_PASSWORD DB_PASSWORD DIGITALOCEAN_ACCESS_TOKEN DISCORD_TOKEN
+DOCKER_PASSWORD GCP_SERVICE_ACCOUNT_KEY GEMINI_API_KEY GH_TOKEN GITHUB_PAT GITHUB_TOKEN GITLAB_TOKEN GOOGLE_API_KEY
+GOOGLE_APPLICATION_CREDENTIALS HEROKU_API_KEY HF_TOKEN HUGGINGFACE_TOKEN HUGGING_FACE_HUB_TOKEN MYSQL_PASSWORD MYSQL_PWD
+NODE_AUTH_TOKEN NPM_TOKEN OPENAI_API_KEY PGPASSWORD POSTGRES_PASSWORD PYPI_TOKEN REDIS_PASSWORD SENTRY_AUTH_TOKEN
+SLACK_BOT_TOKEN SLACK_TOKEN SSH_PRIVATE_KEY STRIPE_API_KEY STRIPE_SECRET_KEY TELEGRAM_BOT_TOKEN TWINE_PASSWORD VAULT_TOKEN
+VERCEL_TOKEN
+""".split())
+
 _NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 _SECRET_LAST_WORDS = {"password", "passwd", "pwd", "pass", "passphrase", "secret", "token", "apikey"}
 _SECRET_KEY_PREFIXES = {"api", "private", "secret", "access", "encryption", "signing", "auth", "master"}
@@ -53,6 +65,11 @@ _PLACEHOLDER = re.compile(
     r"your|^my[-_ ]|example|change[-_ ]?me|placeholder|dummy|sample|fake|mock|redacted|insert|replace|todo|<.*>|\*{3,}|\.{3,}|x{4,}|0{8,}|1234567|abcdef|\bfoo|\bbar\b|test[-_]?(?:key|token|secret|password)|not[-_]?a[-_]?real",
     re.I,
 )
+
+
+def is_common_variable(name: str) -> bool:
+    """True for credentials that other programs put into the environment."""
+    return name in _COMMON_VARIABLES
 
 
 def is_secret_name(name: str) -> bool:

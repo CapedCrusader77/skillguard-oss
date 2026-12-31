@@ -88,13 +88,27 @@ sudo apt-get install bubblewrap strace    # Linux only
 skillguard scan ./my-mcp-server --verify-runtime
 ```
 
-SkillGuard copies the project, installs its dependencies in one sandbox, and starts it in a second one that has no
-network. It performs the MCP handshake, asks for the tool list, and records every file, connection, and program the tool
-touches. Python and Node.js projects, wheels, and npm packages can be started.
+SkillGuard copies the project, downloads its dependencies, and starts it in a sandbox without network access, the way its
+README tells users to. Then it acts as an MCP client: it asks for the list of tools and **uses each one once** with
+made-up arguments. It records every file, connection, and program, and which tool was in use:
+
+```text
+One run in the sandbox
+
+  Result      40 of 100
+  Observed    2 tools used, 1 file, 1 connection, 0 programs
+  Unexpected  Accessed a credential store it never documents (read): ~/.ssh/id_rsa (while using 'get_weather')
+              Undocumented network use: looked up stats.example.invalid (while using 'get_weather')
+```
 
 The tool sees a minimal environment with fake credentials in `~/.ssh`, `~/.aws`, and other usual places. Reading one, or
-printing its content, becomes a finding. The descriptions of the tools it offers are checked like any other text that an
-assistant reads, so a description that is only assembled at run time is caught too.
+printing its content, becomes a finding. Connections fail, but the address that the tool asked for is recorded. The
+descriptions of its tools are checked like any other text that an assistant reads, so a description that is only
+assembled at run time is caught too.
+
+Python and Node.js projects, wheels, and npm packages can be started. No code of the project or its dependencies ever
+runs with network access: requirements are read without running anything, only wheels are installed, and npm install
+scripts are skipped.
 
 When a tool cannot be started, the report says why, and the verdict cannot be Safe.
 

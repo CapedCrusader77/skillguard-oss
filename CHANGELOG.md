@@ -17,8 +17,10 @@ A rewrite of most of the scanner, and of everything you see.
 - `scan` accepts `npm:` and `pypi:` packages, archives, and GitHub branches and folders.
 - SARIF and Markdown reports, `--fail-on`, `--min-trust`, `--baseline`, `--write-baseline`, `--exclude`, `--config`,
   and `--quiet`. New commands `rules`, `explain`, and `compare`.
-- The sandbox starts Node.js projects, npm packages, and wheels, plants fake credentials, and checks the tool
-  descriptions that a server announces.
+- The sandboxed run uses each tool of a server once with made-up arguments, and says which tool caused what. Blocked
+  connections are recorded with the host name that the tool asked for.
+- The sandbox starts Node.js projects, npm packages, and wheels, with the arguments their README shows. It plants fake
+  credentials, and checks the tool descriptions that a server announces.
 - Shell scripts are scanned. Claude can be used for `--ai`.
 
 ### Changed
@@ -29,12 +31,19 @@ A rewrite of most of the scanner, and of everything you see.
   default `trust_threshold` of 60, where "High risk" begins. It was 85.
 - `--output` and `--html-output` write their report without `--json` or `--html`.
 - Reports hide credentials, and the HTML report shows no absolute paths.
+- Promises such as "works offline" and "does not access files" are held against the code. Undocumented environment
+  variables are named, and keys that belong to other programs weigh more.
 - An AI opinion can make a verdict stricter but no longer more lenient.
 - GitPython is no longer needed.
 
 ### Fixed
 
 - The sandboxed run failed for everyone who had installed SkillGuard in a virtual environment.
+- Building the project or its dependencies ran their code with network access. Requirements are now read without running
+  anything, and only wheels are installed.
+- A small file of repeated words could stall a scan for minutes.
+- Contradictory documentation switched off the comparison of files in the sandboxed run.
+- Code that deleted the home folder or added a cron job could be rated Safe.
 - As root, dependencies were never installed in the sandbox, and the failure was not shown.
 - The sandboxed tool could read the environment variables of the calling process.
 - Reads of `~/.ssh` were removed from the runtime findings.

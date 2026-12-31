@@ -396,7 +396,9 @@ def _claims_block(prefix: str, repository: RepositoryReport) -> str:
             continue
         matches = name not in undeclared
         status = f'<span class="tag good">{icon("good")}Matches</span>' if matches else f'<span class="tag high">{icon("high")}Not mentioned</span>'
-        rows.append(f'<tr><td>{label}</td><td data-label="Description">{status}</td></tr>')
+        variables = ", ".join(evaluation.undocumented_variables[:8]) if field == "credential_access" else ""
+        detail = f'<br><span class="muted small">Reads {e(variables)}</span>' if variables else ""
+        rows.append(f'<tr><td>{label}{detail}</td><td data-label="Description">{status}</td></tr>')
     if rows:
         table = (
             '<div class="table-scroll"><table class="stack"><thead><tr><th scope="col">What the code does</th>'

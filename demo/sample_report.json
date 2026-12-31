@@ -444,6 +444,7 @@
           "only_reads_variables": false
         },
         "mismatches": [],
+        "undocumented_variables": [],
         "trust_score": 95,
         "verdict": "Behavior matches declared purpose",
         "ai_assessment": null,
@@ -764,6 +765,7 @@
           "Undeclared credential access",
           "Undeclared command execution"
         ],
+        "undocumented_variables": [],
         "trust_score": 10,
         "verdict": "Behavior exceeds declared functionality",
         "ai_assessment": null,
@@ -843,6 +845,7 @@
           "only_reads_variables": false
         },
         "mismatches": [],
+        "undocumented_variables": [],
         "trust_score": 95,
         "verdict": "Behavior matches declared purpose",
         "ai_assessment": null,
@@ -870,7 +873,7 @@
     "tool_version": "0.2.0",
     "target": "demo/samples",
     "kind": "scan",
-    "generated_at": "2026-12-31T22:26:17+00:00",
+    "generated_at": "2026-12-31T22:48:16+00:00",
     "duration_seconds": 0.02,
     "package": null
   },

@@ -35,10 +35,11 @@ class BehaviorAnalyzer:
             cat = f.category.upper()
             fid = f.id.upper()
 
-            if cat == "FILE_SYSTEM" or fid in {"DKR005"}:
+            if cat in {"FILE_SYSTEM", "PERSISTENCE"} or fid in {"DKR005"}:
                 filesystem = True
 
-            if cat == "NETWORK" or fid in {"NET201"}:
+            # An address in the code, NET201, is not a connection.
+            if cat == "NETWORK" and fid != "NET201":
                 network = True
 
             if fid in ENVIRONMENT_RULES:
@@ -50,7 +51,8 @@ class BehaviorAnalyzer:
                 if names or f.snippet is None:
                     credentials = True
                     other_credentials |= not any(name.isupper() for name in names)
-            elif cat == "SECRET_ACCESS" or fid == "GHA003":
+            elif cat == "SECRET_ACCESS" and fid != "SEC101":
+                # A key left in the repository is a mistake, not something the tool reads.
                 credentials = True
                 other_credentials = True
                 environment_access = True

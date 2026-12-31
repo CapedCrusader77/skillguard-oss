@@ -22,5 +22,6 @@ to look, not proof.
 
 ## What to expect from the sandbox
 
-`--verify-runtime` runs untrusted code. Linux namespaces (bubblewrap) keep it away from your files, credentials, and
-network, but the kernel is shared. For code that you expect to be hostile, use a virtual machine that you can throw away.
+`--verify-runtime` runs untrusted code and uses the tools it offers. Linux namespaces (bubblewrap) keep it away from your
+files, credentials, and network, but the kernel is shared. Dependencies are downloaded in a separate step that has
+network access and runs no code of the project. For code that you expect to be hostile, use a virtual machine that you can throw away.

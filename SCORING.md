@@ -30,7 +30,8 @@ server. The kind comes from the project's files.
 ## Description and behavior
 
 With `--full` or `--trust`, the description of the project is compared with what the code can do. This has its own score,
-which drops for every capability that the description does not mention. The project's trust score is the lowest of three:
+which drops for every capability that the description does not mention. An environment variable of the tool's own that is
+not documented costs little; a key that belongs to another program, such as `AWS_SECRET_ACCESS_KEY`, costs a lot. The project's trust score is the lowest of three:
 the average above, this score when something is not mentioned, and the score of a sandboxed run.
 
 ## Verdict
@@ -70,8 +71,9 @@ The run has its own score. It starts at 100, and every finding lowers it:
 | Contradicting documentation | 10 | It cannot be told what the author promises |
 | Unclear documentation | 5 | Neither allows nor forbids what happened |
 
-"Unexpected" means that the documentation does not mention it. Reading the interpreter, installed packages, and the
-project's own files is expected.
+"Unexpected" means that neither the documentation nor the description of a tool mentions it. Reading the interpreter,
+installed packages, and the project's own files is expected, and so is going to an address or a file that SkillGuard
+passed to the tool. Several files of one kind in one folder count once.
 
 A run that did not finish has no score at all. It never counts as a pass, and the verdict cannot be Safe.
 

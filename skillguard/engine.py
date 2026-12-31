@@ -293,7 +293,7 @@ def permission_footprint(findings: list[Finding], behavior: BehaviorProfile | No
     def level(active: bool, serious: bool) -> PermissionLevel:
         return none if not active else high if serious else medium
 
-    network, files, secrets = ids("NETWORK"), ids("FILE_SYSTEM"), ids("SECRET_ACCESS")
+    network, files, secrets = ids("NETWORK"), ids("FILE_SYSTEM") | ids("PERSISTENCE"), ids("SECRET_ACCESS") - {"SEC101"}
     all_ids = {finding.id for finding in findings}
     docker = {rule_id for rule_id in all_ids if rule_id.startswith("DKR")}
     workflows = {rule_id for rule_id in all_ids if rule_id.startswith("GHA")}
@@ -301,7 +301,7 @@ def permission_footprint(findings: list[Finding], behavior: BehaviorProfile | No
 
     return PermissionFootprint(
         network_access=level(behavior.network_access, bool(network & sends_data)),
-        filesystem_access=level(behavior.filesystem_access, bool(files & {"FIL003", "FIL005", "FIL102", "FIL104", "TNT003"} or "DKR005" in all_ids)),
+        filesystem_access=level(behavior.filesystem_access, bool(files & {"FIL003", "FIL005", "FIL006", "FIL102", "FIL104", "TNT003", "PER001", "PER002"} or "DKR005" in all_ids)),
         environment_access=level(behavior.credential_access or bool(secrets), behavior.credential_access),
         database_access=high if behavior.database_access else none,
         browser_automation=high if behavior.browser_automation else none,
@@ -435,7 +435,10 @@ def _verdict_reasons(
         if number:
             reasons.append(count(number, f"{severity.lower()} finding"))
     if evaluation and evaluation.mismatches:
-        listed = ", ".join(item.removeprefix("Undeclared ") for item in evaluation.mismatches)
+        names = ", ".join(evaluation.undocumented_variables[:3])
+        listed = ", ".join(
+            item.removeprefix("Undeclared ") + (f" ({names})" if names and "credential" in item else "") for item in evaluation.mismatches
+        )
         reasons.append(f"The description does not mention: {listed}")
     if evaluation and evaluation.ai_verdict and evaluation.ai_verdict != "SAFE":
         reasons.append(f"The AI review says: {evaluation.ai_verdict.lower()}")

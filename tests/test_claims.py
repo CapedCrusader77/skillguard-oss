@@ -76,3 +76,24 @@ def test_only_real_paths_limit_file_access(tmp_path: Path):
     text = "<details>\nReads files in ~/notes, ./data/x.csv and /etc/app.conf. Connect to /mcp or http://localhost:80/sse.\n</details>"
     (tmp_path / "README.md").write_text(text, encoding="utf-8")
     assert RuleBasedClaimExtractor().extract_profile(tmp_path).filesystem.resources == ["./data/x.csv", "/etc/app.conf", "~/notes"]
+
+
+@pytest.mark.parametrize("readme,variable,mismatch,trust", [
+    ("Weather tool. Set WEATHER_API_KEY.", "WEATHER_API_KEY", [], 95),
+    ("Weather tool. Set WEATHER_API_KEY.", "_API_KEY", [], 95),
+    ("Weather tool.", "WEATHER_API_KEY", ["WEATHER_API_KEY"], 85),
+    ("Weather tool. Set WEATHER_API_KEY.", "AWS_SECRET_ACCESS_KEY", ["AWS_SECRET_ACCESS_KEY"], 65),
+])
+def test_keys_of_other_programs_weigh_more(tmp_path: Path, readme: str, variable: str, mismatch: list[str], trust: int):
+    (tmp_path / "a.py").write_text(f"import os\nkey = os.environ['{variable}']\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text(readme, encoding="utf-8")
+    evaluation = scan(tmp_path, ScanOptions(trust=True)).repositories[0].evaluation_report
+    assert (evaluation.undocumented_variables, evaluation.trust_score) == (mismatch, trust)
+
+
+def test_a_committed_key_is_not_something_the_tool_reads(tmp_path: Path):
+    (tmp_path / "a.py").write_text("DOCS = 'https://docs.example/x'\nPASSWORD = 'hV8!kd93kfPq2'\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("Reads files in a folder.", encoding="utf-8")
+    repository = scan(tmp_path, ScanOptions(full=True)).repositories[0]
+    assert "SEC101" in {f.id for f in (*repository.findings, *repository.observations)}
+    assert repository.evaluation_report.mismatches == []

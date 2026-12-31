@@ -235,6 +235,8 @@ def _print_claims(console: Console, repository: RepositoryReport, several: bool,
         return
     observed = [label for name, label in _BEHAVIOR_LABELS if getattr(evaluation.observed_behavior, name)]
     undeclared = [item.removeprefix("Undeclared ") for item in evaluation.mismatches]
+    if evaluation.undocumented_variables:
+        undeclared = [f"{item} ({', '.join(evaluation.undocumented_variables[:5])})" if "credential" in item else item for item in undeclared]
     score = evaluation.trust_score
     color = "green" if score >= 80 else "yellow" if score >= 50 else "red"
     rows = [

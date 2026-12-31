@@ -131,6 +131,7 @@ class EvaluationReport(BaseModel):
     claimed_categories: list[ClaimedCategory]
     observed_behavior: BehaviorProfile
     mismatches: list[str] = Field(default_factory=list, description="Warnings or mismatch findings messages")
+    undocumented_variables: list[str] = Field(default_factory=list, description="Environment variables with keys that the documentation does not name")
     trust_score: int = Field(..., ge=0, le=100)
     verdict: str
     ai_assessment: list[str] | None = Field(None, description="AI-generated assessment comments")
