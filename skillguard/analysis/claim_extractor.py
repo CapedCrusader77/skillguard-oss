@@ -59,18 +59,21 @@ _PROGRAM_WORDS = re.compile(r"\b(?:subprocess(?:es)?|shell|terminal|commands?|ex
 _SYSTEM_WORDS = re.compile(r"\b(?:environment\s+variables?|credentials?|secrets?|tokens?|devices?|system\s+resources?)\b", re.I)
 # "/mcp" is an address on a server and "</details>" ends an element.
 _ROOTS = ("/tmp", "/etc", "/var", "/home", "/usr", "/opt", "/root", "/dev", "/proc", "/data", "/workspace")
-_FILE_DENIAL_RE = re.compile(
-    r"(?:\b(?:does|do|did|will|would|should|must)\s+not\s+(?:access|use|read|open|need)\s+(?:any\s+|your\s+)?(?:files?|filesystem|file\s+system|directories?|folders?|disk)\b"
-    r"|\bno\s+(?:files?|filesystem|file\s+system|directories?|folders?|disk)\s+(?:access|use|reading|writing)\b)",
-    re.I,
+# Statements about the tool, and short forms that count only where a project
+# introduces itself. Further down, "no network" may be about its tests.
+_FILE_DENIAL = (
+    re.compile(
+        r"\b(?:does|do|did|will|would|should|must)\s+not\s+(?:access|use|read|open|need)\s+(?:any\s+|your\s+)?"
+        r"(?:files?|filesystem|file\s+system|directories?|folders?|disk)\b", re.I
+    ),
+    re.compile(r"\b(?:no|without(?:\s+any)?)\s+(?:files?|filesystem|file\s+system|directories?|folders?|disk)\s+(?:access|use|reading|writing)\b", re.I),
 )
-
-
-_NETWORK_DENIAL_RE = re.compile(
-    r"\b(?:works?|runs?|fully|completely|entirely|100%)\s+offline\b"
-    r"|\b(?:no|without(?:\s+any)?|never\s+(?:uses|accesses|contacts)(?:\s+the)?)\s+(?:network|internet)(?:\s+(?:access|connections?|requests?|calls?))?\b"
-    r"|\b(?:does|do|will)\s+not\s+(?:access|use|connect\s+to|contact|need)\s+(?:the\s+|any\s+)?(?:network|internet)\b",
-    re.I,
+_NETWORK_DENIAL = (
+    re.compile(
+        r"\b(?:works?|runs?|fully|completely|entirely|100%)\s+offline\b"
+        r"|\b(?:(?:does|do|will)\s+not\s+(?:access|use|connect\s+to|contact|need)|never\s+(?:uses|accesses|contacts))\s+(?:the\s+|any\s+)?(?:network|internet)\b", re.I
+    ),
+    re.compile(r"\b(?:no|without(?:\s+any)?)\s+(?:network|internet)(?:\s+(?:access|connections?|requests?|calls?))?\b", re.I),
 )
 _COMMAND_CLAIM_RE = re.compile(
     r"\b(?:shell|terminal|command[- ]line|commands?|subprocess|execut(?:e|es|ing)\s+(?:code|scripts?|programs?)|runs?\s+(?:code|scripts?|programs?)|CLI|git|docker|ffmpeg|compiler?)\b",
@@ -125,8 +128,8 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
             claimed_purpose=profile.claimed_purpose,
             categories=profile.categories,
             documented_variables=self._documented_variables(repo_path),
-            denies_network=bool(_NETWORK_DENIAL_RE.search(profile.claimed_purpose) or _NETWORK_DENIAL_RE.search(self._documentation(repo_path))),
-            denies_files=bool(_FILE_DENIAL_RE.search(profile.claimed_purpose) or _FILE_DENIAL_RE.search(self._documentation(repo_path))),
+            denies_network=any(_denies(text, _NETWORK_DENIAL) for text in (profile.claimed_purpose, self._documentation(repo_path))),
+            denies_files=any(_denies(text, _FILE_DENIAL) for text in (profile.claimed_purpose, self._documentation(repo_path))),
             declares_commands=any(
                 _COMMAND_CLAIM_RE.search(item) for item in (profile.claimed_purpose, self._documentation(repo_path))
             ),
@@ -336,13 +339,13 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
             return  # nobody reads the source before installing
         evidence = ClaimEvidence(source_type=source_type, source_path=source_path, excerpt=text[:300], confidence="medium")
         if _FILE_WORDS.search(text):
-            if _FILE_DENIAL_RE.search(text):
+            if _denies(text, _FILE_DENIAL):
                 self._deny_claim(profile.filesystem, evidence)
             else:
                 read_only = bool(_READ_ONLY_RE.search(text))
                 modes = [AccessMode.READ] if read_only else self._modes(text, AccessMode.READ, AccessMode.WRITE)
                 self._merge_claim(profile.filesystem, modes, _paths(text), evidence, read_only=read_only)
-        if _NETWORK_DENIAL_RE.search(text):
+        if _denies(text, _NETWORK_DENIAL):
             self._deny_claim(profile.network, evidence)
         elif _NETWORK_WORDS.search(text):
             matches = list(_DOMAIN_RE.finditer(text))
@@ -423,3 +426,10 @@ def _paths(text: str) -> list[str]:
         if not path.startswith("/") or path.startswith(_ROOTS) or "." in name or "*" in name:
             found.append(path)
     return found
+
+
+def _denies(text: str, patterns: tuple[re.Pattern[str], re.Pattern[str]]) -> bool:
+    statement, short_form = patterns
+    headings = [match.start() for match in re.finditer(r"^#{1,6}\s", text, re.M)]
+    introduction = text[:min(headings[1] if len(headings) > 1 else len(text), 1500)]
+    return bool(statement.search(text) or short_form.search(introduction))

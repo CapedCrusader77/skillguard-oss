@@ -47,6 +47,7 @@ def test_categories_match_whole_words(tmp_path: Path, text: str, expected: list[
     ("Weather without any internet access. Never modifies files.", True, False),
     ("Weather for a city. The server does not use the network.", True, False),
     ("Weather from an online service.", False, False),
+    ("# Weather\nWeather from an online service.\n## Tests\nThey need no network and no file access.\n", False, False),
 ])
 def test_promises_are_held_against_the_code(tmp_path: Path, text: str, network: bool, files: bool):
     (tmp_path / "a.py").write_text("import requests\nrequests.get('https://x.example')\nopen('cache')\n", encoding="utf-8")
