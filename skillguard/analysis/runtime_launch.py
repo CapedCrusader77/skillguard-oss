@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import shutil
@@ -14,6 +15,8 @@ from skillguard.core.repository_discovery import package_entry_points
 WORKSPACE = "/workspace"
 # Written into the disposable copy when dependencies come from a wheel.
 WHEEL_REQUIREMENTS = ".sg-requirements.txt"
+# Where the sandbox sees the pip that SkillGuard's own environment uses.
+PIP_MOUNT = "/run/skillguard/pip"
 
 
 class LaunchError(ValueError):
@@ -57,11 +60,34 @@ def plan_launch(target: Path, root: Path) -> LaunchPlan:
 def _python_plan(entry: str, root: Path) -> LaunchPlan:
     manifest = python_manifest(root)
     install = [_pip(manifest)] if manifest else []
-    return LaunchPlan("python", [sys.executable, f"{WORKSPACE}/{entry}"], entry, install)
+    return LaunchPlan("python", [python_command(), f"{WORKSPACE}/{entry}"], entry, install)
+
+
+def python_command() -> str:
+    """The interpreter behind the current one, without its virtual environment.
+
+    SkillGuard usually runs in a virtual environment. That folder is not mounted
+    in the sandbox: a link in it would dangle, and the tool under test could
+    import SkillGuard's packages in place of the ones it forgot to declare.
+    """
+    return str(Path(getattr(sys, "_base_executable", None) or sys.executable).resolve())
+
+
+def pip_folder() -> Path | None:
+    """pip as installed next to SkillGuard; it can live far from the interpreter."""
+    spec = importlib.util.find_spec("pip")
+    return Path(spec.origin).resolve().parent if spec and spec.origin else None
 
 
 def _pip(arguments: list[str]) -> list[str]:
-    return [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--target", f"{WORKSPACE}/.deps", *arguments]
+    if pip_folder():
+        pip = [PIP_MOUNT]
+    else:
+        # Environments made by uv have no pip, but Python itself carries a copy.
+        spec = importlib.util.find_spec("ensurepip")
+        bundled = sorted(Path(spec.origin).resolve().parent.glob("_bundled/pip-*.whl")) if spec and spec.origin else []
+        pip = [f"{bundled[-1]}/pip"] if bundled else ["-m", "pip"]
+    return [python_command(), *pip, "install", "--no-cache-dir", "--disable-pip-version-check", "--target", f"{WORKSPACE}/.deps", *arguments]
 
 
 def python_manifest(root: Path) -> list[str] | None:
@@ -112,7 +138,7 @@ def _wheel_plan(root: Path) -> LaunchPlan | None:
         raise LaunchError("The package has no command to start")
     name, module, function = script.groups()
     code = f"import sys; sys.argv = [{name!r}]; from {module} import {function.split('.')[0]}; sys.exit({function}())"
-    return LaunchPlan("python", [sys.executable, "-c", code], f"{name} ({module})", [_pip(["-r", f"{WORKSPACE}/{WHEEL_REQUIREMENTS}"])])
+    return LaunchPlan("python", [python_command(), "-c", code], f"{name} ({module})", [_pip(["-r", f"{WORKSPACE}/{WHEEL_REQUIREMENTS}"])])
 
 
 def wheel_requirements(root: Path) -> str | None:
@@ -132,7 +158,7 @@ def _node() -> str:
     node = shutil.which("node")
     if not node:
         raise LaunchError("Node.js is needed to run this project and is not installed")
-    return node
+    return str(Path(node).resolve())
 
 
 def _npm(*arguments: str) -> list[str]:

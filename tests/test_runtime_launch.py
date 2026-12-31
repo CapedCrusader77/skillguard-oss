@@ -2,8 +2,10 @@
 
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
+import venv
 from pathlib import Path
 
 import pytest
@@ -141,3 +143,28 @@ def test_server_that_prints_its_key():
 def test_server_that_rejects_the_decoy():
     profile = run_node("console.error('DEMO_API_KEY is required'); process.exit(1);")
     assert profile.status == "configuration_missing" and "DEMO_API_KEY" in profile.error
+
+
+@needs_sandbox
+@pytest.mark.parametrize("pip", [True, False])
+def test_skillguard_installed_in_a_virtual_environment(tmp_path: Path, pip: bool):
+    """The environment's python is a link that means nothing inside the sandbox."""
+    environment = tmp_path / "environment"
+    venv.create(environment, symlinks=True)
+    packages = [str(Path(__file__).parents[1]), *(path for path in sys.path if path.endswith(("site-packages", "dist-packages")))]
+    project = write(tmp_path / "project", {"server.py": "print('ready')", "requirements.txt": ""})
+    hidden = "" if pip else "import importlib.util as u; real = u.find_spec; u.find_spec = lambda n, *a: None if n == 'pip' else real(n, *a)\n"
+    script = f"{hidden}import sys; sys.path += {packages!r}\n" + (
+        "from pathlib import Path\nfrom skillguard.analysis.runtime_capture import capture_runtime\n"
+        f"profile = capture_runtime(Path({str(project)!r}))\nprint(profile.status, profile.error, profile.setup_error)"
+    )
+    result = subprocess.run([environment / "bin" / "python", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.stdout.strip() == "completed None None", result.stderr
+
+
+@needs_sandbox
+def test_a_crash_says_why_without_repeating_secrets(tmp_path: Path):
+    write(tmp_path, {"server.py": "import sys; sys.exit('cannot log in with token=ghp_" + "a1B2" * 9 + "')"})
+    profile = RuntimeCapture().capture(tmp_path)
+    assert profile.status == "crashed"
+    assert "cannot log in" in profile.error and "a1B2a1B2" not in profile.error

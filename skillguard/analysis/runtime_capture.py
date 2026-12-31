@@ -33,7 +33,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from skillguard import __version__
-from skillguard.analysis.runtime_launch import WHEEL_REQUIREMENTS, LaunchError, LaunchPlan, plan_launch, wheel_requirements
+from skillguard.analysis.runtime_launch import PIP_MOUNT, WHEEL_REQUIREMENTS, LaunchError, LaunchPlan, pip_folder, plan_launch, wheel_requirements
+from skillguard.core.credentials import redact
 from skillguard.core.sensitive_paths import is_credential_store, is_sensitive_path
 
 # HOME inside the sandbox. Kept under /tmp because every tool expects to be able
@@ -292,7 +293,8 @@ class RuntimeCapture:
                 profile.error = "Server terminated awaiting full MCP interaction or input"
             else:
                 profile.status = "crashed"
-                profile.error = f"Tool exited with status {returncode}"
+                last_words = next((line.strip() for line in reversed(stderr.splitlines()) if line.strip()), "")
+                profile.error = f"Tool exited with status {returncode}" + (f": {redact(last_words)[:200]}" if last_words else "")
         else:
             profile.status = "completed"
 
@@ -467,6 +469,8 @@ class RuntimeCapture:
             "--bind", str(root), "/workspace",
             *cls._system_mounts(inner_command),
         ]
+        if PIP_MOUNT in inner_command:
+            args.extend(["--ro-bind", str(pip_folder()), PIP_MOUNT])
         # systemd-resolved makes this a symlink into /run, which is not mounted.
         resolver = Path("/etc/resolv.conf").resolve()
         if resolver.is_file() and not str(resolver).startswith("/etc/"):
