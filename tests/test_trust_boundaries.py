@@ -338,7 +338,7 @@ def test_markdown_report_neutralizes_untrusted_text():
         "id": "X`1", "severity": "HIGH", "file": "a|b`.py\n| evil", "line": 3,
         "message": "@maintainer ![x](https://evil.example/p.png) <img src=x> | ok",
     }]})
-    row = next(line for line in markdown.splitlines() if "HIGH" in line)
+    row = next(line for line in markdown.splitlines() if line.startswith("| 🟠"))
     assert "@maintainer" not in row
     assert "![x](" not in row
     assert "https://" not in row

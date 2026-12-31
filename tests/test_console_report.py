@@ -1,4 +1,4 @@
-"""What people see in the terminal."""
+"""What people see in the terminal and in pull request comments."""
 
 import io
 from pathlib import Path
@@ -8,6 +8,7 @@ from rich.console import Console
 
 from skillguard.engine import ScanOptions, scan
 from skillguard.reports.console_report import print_report
+from skillguard.reports.markdown_report import render_markdown
 
 SAMPLES = Path(__file__).parents[1] / "demo" / "samples"
 
@@ -50,3 +51,9 @@ def test_one_clean_project():
 def test_terminals_without_unicode(portfolio):
     assert "#" * 24 in rendered(scan(SAMPLES / "unit-converter"), encoding="ascii")
     assert "TNT002" in rendered(portfolio, encoding="ascii")
+
+
+def test_markdown_names_the_project_of_each_finding(portfolio):
+    text = render_markdown(portfolio.model_dump(mode="json"))
+    assert "| `poisoned-notes/SKILL.md:10` |" in text and "| `unit-converter` | ✅ Safe | 100 | 0 | 0 |" in text
+    assert "How to fix these" in text and "**TNT002** Tool argument reaches a shell or interpreter." in text

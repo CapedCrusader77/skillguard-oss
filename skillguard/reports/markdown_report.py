@@ -42,52 +42,81 @@ def code_cell(value: Any, limit: int = 160) -> str:
     return "`" + (text.replace("`", "'").replace("|", "\\|") or " ") + "`"
 
 
+def _count(value: int, noun: str) -> str:
+    return f"{value} {noun}" + ("" if value == 1 else "s")
+
+
+def _projects(repositories: list[dict[str, Any]]) -> list[str]:
+    lines = ["| Project | Verdict | Trust | Critical | High |", "| :--- | :--- | ---: | ---: | ---: |"]
+    for repository in repositories[:MAX_ROWS]:
+        verdict = str(repository.get("verdict", ""))
+        severities = [str(f.get("severity", "")).upper() for f in repository.get("findings") or []]
+        lines.append(
+            f"| {code_cell(repository.get('name', ''))} | {_VERDICT_ICONS.get(verdict, '❔')} {escape_text(verdict.capitalize())} "
+            f"| {escape_text((repository.get('trust_score') or {}).get('overall_score', 'n/a'))} "
+            f"| {severities.count('CRITICAL')} | {severities.count('HIGH')} |"
+        )
+    return [*lines, ""]
+
+
+def _advice(findings: list[dict[str, Any]], rules: dict[str, Any]) -> list[str]:
+    """What to do about each rule that fired, folded away until asked for."""
+    known = [(rule_id, rules[rule_id]) for rule_id in dict.fromkeys(str(f.get("id", "")) for f in findings) if rule_id in rules]
+    if not known:
+        return []
+    lines = ["", "<details><summary>How to fix these</summary>", ""]
+    lines += [f"- **{escape_text(rule_id)}** {escape_text(rule.get('title', ''))}. {escape_text(rule.get('remediation', ''), 600)}" for rule_id, rule in known[:MAX_ROWS]]
+    return [*lines, "", "</details>"]
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """Render a report dictionary (the JSON report format) as Markdown."""
     portfolio = report.get("portfolio_summary") or {}
     summary = report.get("executive_summary") or {}
-    trust = report.get("trust_score") or {}
+    metadata = report.get("metadata") or {}
+    repositories = report.get("repositories") or []
+    several = len(repositories) > 1
     verdict = str(portfolio.get("verdict") or summary.get("verdict") or "UNKNOWN")
-    message = portfolio.get("message") or summary.get("message") or ""
-    findings = sorted(
-        report.get("findings") or [],
-        key=lambda f: (_SEVERITY_ORDER.get(str(f.get("severity", "")).upper(), 4), str(f.get("file", "")), f.get("line", 0)),
-    )
+    trust = portfolio.get("overall_trust_score", (report.get("trust_score") or {}).get("overall_score", "n/a"))
 
-    lines = [
-        COMMENT_MARKER,
-        "## 🛡️ SkillGuard Security Scan Report",
-        "",
-        f"### {_VERDICT_ICONS.get(verdict, '❔')} Verdict: **{escape_text(verdict)}**",
-        f"*{escape_text(message)}*",
-        "",
-        "| Metric | Value |",
-        "| :--- | :--- |",
-        f"| **Overall Trust Score** | `{portfolio.get('overall_trust_score', trust.get('overall_score', 'n/a'))}/100` |",
-        f"| **Overall Risk Score** | `{portfolio.get('overall_risk_score', report.get('score', 'n/a'))}` ({escape_text(portfolio.get('overall_risk_level', report.get('risk', 'n/a')))}) |",
-        f"| **Scanned Files** | `{portfolio.get('total_files', 'n/a')}` |",
-        "",
-    ]
+    findings = [
+        # The same file name can exist in several projects.
+        {**f, "file": f"{repository['relative_root']}/{f.get('file', '')}" if several and repository.get("relative_root") else f.get("file", "")}
+        for repository in repositories for f in repository.get("findings") or []
+    ] or list(report.get("findings") or [])
+    findings.sort(key=lambda f: (_SEVERITY_ORDER.get(str(f.get("severity", "")).upper(), 4), str(f.get("file", "")), f.get("line", 0)))
 
-    if not findings:
-        lines.append("### ✨ No high or critical security findings")
-        return "\n".join(lines) + "\n"
+    lines = [COMMENT_MARKER, f"## {_VERDICT_ICONS.get(verdict, '❔')} SkillGuard: {escape_text(verdict.capitalize())}", ""]
+    if several:
+        lines += [escape_text(portfolio.get("message") or summary.get("message") or ""), "", *_projects(repositories)]
+    else:
+        lines += [f"Trust score **{escape_text(trust)}** of 100.", ""]
+        reasons = [reason for repository in repositories for reason in repository.get("verdict_reasons") or []]
+        lines += [*(f"- {escape_text(reason)}" for reason in reasons[:10]), *([""] if reasons else [])]
 
-    lines += [
-        "### 🚨 Security Findings",
-        "",
-        "| Severity | Rule | Location | Finding |",
-        "| :---: | :--- | :--- | :--- |",
-    ]
-    for finding in findings[:MAX_ROWS]:
-        severity = str(finding.get("severity", "LOW")).upper()
-        lines.append(
-            f"| {_SEVERITY_ICONS.get(severity, '⚪')} `{severity}` | {code_cell(finding.get('id', ''))} "
-            f"| {code_cell(str(finding.get('file', '')) + ':' + str(finding.get('line', '')))} "
-            f"| {escape_text(finding.get('message', ''))} |"
-        )
-    if len(findings) > MAX_ROWS:
-        lines += ["", f"_{len(findings) - MAX_ROWS} more findings are in the full report._"]
+    if findings:
+        lines += [
+            f"### {_count(len(findings), 'high or critical finding')}",
+            "",
+            "| Severity | Rule | Location | Finding |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+        for finding in findings[:MAX_ROWS]:
+            severity = str(finding.get("severity", "LOW")).upper()
+            lines.append(
+                f"| {_SEVERITY_ICONS.get(severity, '⚪')} {escape_text(severity.capitalize())} | {code_cell(finding.get('id', ''))} "
+                f"| {code_cell(str(finding.get('file', '')) + ':' + str(finding.get('line', '')))} "
+                f"| {escape_text(finding.get('message', ''))} |"
+            )
+        if len(findings) > MAX_ROWS:
+            lines += ["", f"_{len(findings) - MAX_ROWS} more findings are in the full report._"]
+        lines += _advice(findings[:MAX_ROWS], report.get("rules") or {})
+    else:
+        lines.append("No high or critical findings.")
+
+    files = portfolio.get("total_files")
+    if isinstance(files, int):
+        lines += ["", f"<sub>{_count(files, 'source file')} scanned with SkillGuard {escape_text(metadata.get('tool_version', ''))}</sub>"]
     return "\n".join(lines) + "\n"
 
 
