@@ -174,11 +174,11 @@ _MESSAGES = {
 }
 _IS_RUN = frozenset({RUNS, "CMD201", "CMD202"})
 _IS_WRITE = frozenset({WRITES, "FIL201"})
-_GO_IMPORT = re.compile(r"^\s*(?:import\s+)?(\w+)\s+\"((?:os/exec|os|net/http|net|io/ioutil|path/filepath|plugin|syscall))\"", re.M)
+_GO_IMPORT = re.compile(r"^[ \t]*(?:import[ \t]+)?(\w+)[ \t]+\"((?:os/exec|os|net/http|net|io/ioutil|path/filepath|plugin|syscall))\"", re.M)
 _SHELL_ARGUMENT = re.compile(r"\"(?:/bin/|/usr/bin/)?(?:ba|z|da)?sh\"\s*,\s*\"-l?c\"\s*,(?!\s*\"[^\"\n]*\"\s*[,)])|\"(?:cmd(?:\.exe)?)\"\s*,\s*\"/[cC]\"\s*,(?!\s*\"[^\"\n]*\"\s*[,)])")
-_QUOTED = re.compile(r"\"((?:[^\"\\\n]|\\.){0,2000})\"|'((?:[^'\\\n]|\\.){0,2000})'|`([^`\n]{0,2000})`")
-_DOUBLE_QUOTED = r"\"(?:[^\"\\\n]|\\.){0,4000}\""
-_TEXTS = {True: re.compile(_DOUBLE_QUOTED + r"|'(?:[^'\\\n]|\\.){0,4000}'"), False: re.compile(_DOUBLE_QUOTED)}
+_QUOTED = re.compile(r"(?<!\\)\"((?:[^\"\\\n]|\\.){0,2000})\"|(?<!\\)'((?:[^'\\\n]|\\.){0,2000})'|`([^`\n]{0,2000})`")
+_DOUBLE_QUOTED = r"(?<!\\)\"(?:[^\"\\\n]|\\.){0,4000}\""
+_TEXTS = {True: re.compile(_DOUBLE_QUOTED + r"|(?<!\\)'(?:[^'\\\n]|\\.){0,4000}'"), False: re.compile(_DOUBLE_QUOTED)}
 _RUST_LITERALS = re.compile(_DOUBLE_QUOTED + r"|'[{}]'")
 _HOME = re.compile(r"\b(?:UserHomeDir|home_dir|homeDirectory\w*|homeDirectoryForCurrentUser|SpecialFolder\.UserProfile|Dir\.home|expand_path)\b|\"(?:HOME|USERPROFILE|user\.home)\"")
 
@@ -303,7 +303,7 @@ def _text_end(source: str, index: int, quote: str) -> int:
 
 def _expand_go_imports(code: str) -> str:
     """Write renamed packages under their own name: ``import x "os/exec"``."""
-    for alias, package in _GO_IMPORT.findall(code):
+    for alias, package in set(_GO_IMPORT.findall(code)):
         name = package.rpartition("/")[2]
         if alias not in {"_", name, "import"}:
             code = re.sub(rf"\b{re.escape(alias)}\.(?=[A-Z])", f"{name}.", code)

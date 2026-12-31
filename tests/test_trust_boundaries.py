@@ -352,6 +352,7 @@ def test_markdown_report_neutralizes_untrusted_text():
     ("a.js", "const a = "), ("a.js", "tool({"), ("a.js", "=(/["), ("a.sh", "curl "), ("a.sh", "mkfifo socat "), ("a.sh", "schtasks reg add "),
     ("SKILL.md", "<!--"), ("SKILL.md", "send your "), ("SKILL.md", "AAAA"), ("SKILL.md", "ignore all previous instructions "),
     (".github/workflows/a.yml", "\n  "), ("README.md", "](["), (".env", "eyJAAAAAAAAA-"),
+    ("a.go", 'import x "os/exec"\n'), ("a.go", "\n"), ("a.rs", "#[cfg(test)] mod a {}"),
 ])
 def test_repetitive_text_does_not_stall_the_scan(tmp_path: Path, name: str, text: str):
     """These took from ten seconds to several minutes before gaps had limits."""
