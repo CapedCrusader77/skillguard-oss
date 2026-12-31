@@ -121,7 +121,10 @@ PROJECT_MARKERS = {
 
 
 def is_project_root(path: Path) -> bool:
-    return any((path / marker).is_file() for marker in PROJECT_MARKERS)
+    if not path.is_dir():
+        return False
+    # The last form is an unpacked wheel.
+    return any((path / marker).is_file() for marker in PROJECT_MARKERS) or any(path.glob("*.dist-info/METADATA"))
 
 
 def discover_language(file_path: Path) -> str | None:

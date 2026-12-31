@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import PurePath
 
 from skillguard.core.diff import ReportDiff
+from skillguard.core.registries import parse_package
 from skillguard.core.rules import CATEGORY_LABELS, RULES, get_rule, severity_rank
 from skillguard.models.finding import Finding
 from skillguard.reports.html_page import (
@@ -74,9 +75,9 @@ def home_page(entries: list[ScanEntry], previous: dict[str, ScanEntry | None], t
     )
     form = (
         '<section class="start"><h1 class="page-title">Check a skill or MCP server before you install it</h1>'
-        '<form id="scan-form"><label for="target">GitHub address or folder on this computer</label>'
+        '<form id="scan-form"><label for="target">GitHub address, package, or folder on this computer</label>'
         f'<div class="row"><input class="field" id="target" name="target" value="{e(target)}" required autocomplete="off" spellcheck="false" '
-        'placeholder="https://github.com/owner/repository">'
+        'placeholder="https://github.com/owner/repository or npm:package-name">'
         '<button class="button primary" type="submit">Scan</button></div>'
         '<div class="options"><label class="check"><input type="checkbox" name="full" checked> <span>Dependencies, secrets, containers, and workflows<br>'
         f'<span class="muted small">Recommended. Turn off to check only code and agent instructions.</span></span></label>{sandbox_option}</div>'
@@ -100,6 +101,8 @@ def home_page(entries: list[ScanEntry], previous: dict[str, ScanEntry | None], t
 def _entry(entry: ScanEntry, previous: ScanEntry | None) -> str:
     if entry.target.startswith("https://github.com/"):
         shown, place = entry.target.removeprefix("https://github.com/"), "GitHub"
+    elif package := parse_package(entry.target):
+        shown, place = package.name + (f" {package.version}" if package.version else ""), {"npm": "npm", "pypi": "PyPI"}[package.registry]
     else:
         path = PurePath(entry.target)
         shown, place = path.name or entry.target, str(path.parent)

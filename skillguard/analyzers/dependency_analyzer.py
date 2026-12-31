@@ -89,6 +89,8 @@ class DependencyAnalyzer(BaseAnalyzer):
         findings: List[Finding] = []
 
         def wanted(path: Path) -> bool:
+            if path.name == "METADATA" and path.parent.name.endswith(".dist-info"):
+                return True
             return path.name in {"package.json", "pyproject.toml", *_LOCKFILES} or bool(_REQUIREMENTS_NAME.search(path.name))
 
         for file_path in iter_files(repo_path, wanted):
@@ -101,6 +103,8 @@ class DependencyAnalyzer(BaseAnalyzer):
                 self._analyze_package_json(content, rel_path, findings)
             elif file_path.name == "pyproject.toml":
                 self._analyze_pyproject(content, rel_path, findings)
+            elif file_path.name == "METADATA":
+                self._analyze_wheel_metadata(content, rel_path, findings)
             elif file_path.name in _LOCKFILES:
                 self._analyze_lockfile(content, rel_path, findings)
             else:
@@ -173,6 +177,12 @@ class DependencyAnalyzer(BaseAnalyzer):
             return
         shown = re.sub(r"//[^/@\s]+@", "//", spec.split()[0])[:120]
         findings.append(make_finding("DEP007", rel_path, number, f"Dependency{f' {name!r}' if name else ''} installed from a mutable source: {shown}"))
+
+    def _analyze_wheel_metadata(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+        headers = content.partition("\n\n")[0]
+        for number, line in enumerate(headers.splitlines(), 1):
+            if line.startswith("Requires-Dist:"):
+                self._check_requirement(line.partition(":")[2].strip(), rel_path, number, [], findings)
 
     def _analyze_pyproject(self, content: str, rel_path: str, findings: List[Finding]) -> None:
         try:

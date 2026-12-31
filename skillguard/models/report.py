@@ -76,12 +76,28 @@ class PortfolioSummary(BaseModel):
     verdict: str = Field(..., description="SAFE, REVIEW RECOMMENDED, HIGH RISK, or DANGEROUS")
     message: str = Field(..., description="Summary verdict message")
 
+class PackageInfo(BaseModel):
+    """What a package registry says about a scanned package."""
+
+    registry: str = Field(..., description="npm or pypi")
+    name: str
+    version: str = ""
+    published: str = Field("", description="Date of this version")
+    first_published: str = Field("", description="Date of the first version")
+    releases: int = 0
+    maintainers: Optional[int] = None
+    deprecated: str = Field("", description="Why the package was deprecated or withdrawn, if it was")
+    repository: str = ""
+    has_install_script: bool = False
+    attested: bool = Field(False, description="The registry holds a provenance attestation for this version")
+
 class ScanMetadata(BaseModel):
     schema_version: str = REPORT_SCHEMA_VERSION
     tool_version: str = ""
     target: str = Field("", description="Path or URL that was scanned")
     generated_at: str = Field("", description="Completion time in UTC, ISO 8601")
     duration_seconds: float = 0.0
+    package: Optional[PackageInfo] = Field(None, description="Registry details when a published package was scanned")
 
 class Report(BaseModel):
     # Root level fields (for backward compatibility)

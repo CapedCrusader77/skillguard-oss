@@ -8,7 +8,7 @@ from pathlib import Path
 from skillguard.core.rules import CATEGORY_LABELS, get_rule, severity_rank
 from skillguard.core.trust_score import TrustScoreReport
 from skillguard.models.finding import Finding
-from skillguard.models.report import PermissionLevel, PortfolioSummary, Report, RepositoryReport
+from skillguard.models.report import PackageInfo, PermissionLevel, PortfolioSummary, Report, RepositoryReport
 from skillguard.reports.html_page import (
     SEVERITY_LABELS,
     VERDICT_ADVICE,
@@ -70,6 +70,7 @@ def render_html_report(report: Report, trust_report: TrustScoreReport | None = N
         _verdict(summary, repositories),
         '<nav class="sections" aria-label="Report sections" hidden><div class="wrap"></div></nav>',
         '<main id="content"><div class="wrap">',
+        _package_block(report.metadata.package) if report.metadata and report.metadata.package else "",
         _repository_table(repositories) if several else "",
         *(_repository(index, repository, several) for index, repository in enumerate(repositories)),
         "</div></main>",
@@ -158,6 +159,33 @@ def _safe_advice(repository: RepositoryReport) -> str:
     if repository.evaluation_report:
         return "No high or critical findings, and the code does what its description says."
     return VERDICT_ADVICE["SAFE"]
+
+
+def _package_block(package: PackageInfo) -> str:
+    registry = {"npm": "npm", "pypi": "PyPI"}.get(package.registry, package.registry)
+    facts = [
+        ("Version", package.version),
+        ("Published", _long_date(package.published)),
+        ("First published", _long_date(package.first_published)),
+        ("Releases", str(package.releases) if package.releases else ""),
+        ("Maintainers", str(package.maintainers) if package.maintainers else ""),
+        ("Provenance", "Attested" if package.attested else "Not attested" if package.registry == "npm" else ""),
+    ]
+    items = "".join(f'<div><dt>{label}</dt><dd class="text">{e(value)}</dd></div>' for label, value in facts if value)
+    source = package.repository.removeprefix("git+").removesuffix(".git").replace("git://", "https://")
+    link = f'<p class="muted small">Source repository named by the author: {e(source)}</p>' if source else ""
+    return (
+        f'<section class="block package"><header><h2>{e(package.name)} on {e(registry)}</h2><p>The published package was scanned, not its repository.</p></header>'
+        f'<dl class="facts">{items}</dl>{link}</section>'
+    )
+
+
+def _long_date(value: str) -> str:
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return ""
+    return f"{moment.day} {moment:%B %Y}"
 
 
 VERDICT_LABELS_ORDER = ("SAFE", "REVIEW RECOMMENDED", "HIGH RISK", "DANGEROUS")

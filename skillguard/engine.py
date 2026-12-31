@@ -11,7 +11,7 @@ import os
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -42,9 +42,10 @@ from skillguard.core.rules import rules_for, severity_rank
 from skillguard.core.scoring import evaluate_risk
 from skillguard.core.trust_score import TrustScoreReport, calculate_trust_score
 from skillguard.core.verdict import VERDICTS, portfolio_verdict, repository_verdict
-from skillguard.models.finding import Finding
+from skillguard.models.finding import Finding, make_finding
 from skillguard.models.report import (
     ExecutiveSummary,
+    PackageInfo,
     PermissionFootprint,
     PermissionLevel,
     PortfolioSummary,
@@ -313,9 +314,21 @@ def permission_footprint(findings: list[Finding], behavior: BehaviorProfile | No
 # --------------------------------------------------------------------- repository
 
 
-def scan_repository(target: RepositoryTarget, options: ScanOptions, nested_roots: list[Path], events: ScanEvents) -> RepositoryReport:
+def scan_repository(
+    target: RepositoryTarget,
+    options: ScanOptions,
+    nested_roots: list[Path],
+    events: ScanEvents,
+    *,
+    package: PackageInfo | None = None,
+) -> RepositoryReport:
     root = target.root
     findings, coverage = collect_findings(target, options, nested_roots, events)
+    if package:
+        extra = [f for f in package_findings(package, "package.json" if package.registry == "npm" else "METADATA") if f.id not in options.disabled_rules]
+        for finding in extra:
+            finding.fingerprint = finding.compute_fingerprint(code=finding.id)
+        findings = extra + findings
 
     found = len(findings)
     findings = [f for f in findings if f.fingerprint not in options.baseline]
@@ -528,7 +541,27 @@ def build_report(repositories: list[RepositoryReport], total_files: int, *, targ
     )
 
 
-def scan_discovered(discovery: Discovery, options: ScanOptions, events: ScanEvents | None = None, *, target: str = "") -> Report:
+def package_findings(package: PackageInfo, file: str) -> list[Finding]:
+    """Warnings that follow from the registry entry alone."""
+    findings = []
+    label = f"{package.registry} package '{package.name}'"
+    if package.first_published:
+        age = (date.today() - date.fromisoformat(package.first_published)).days
+        if age < 30:
+            findings.append(make_finding("DEP008", file, 1, f"The {label} was first published {max(age, 0)} days ago, on {package.first_published}"))
+    if package.deprecated:
+        findings.append(make_finding("DEP009", file, 1, f"Version {package.version} of the {label} should not be used: {package.deprecated}"))
+    return findings
+
+
+def scan_discovered(
+    discovery: Discovery,
+    options: ScanOptions,
+    events: ScanEvents | None = None,
+    *,
+    target: str = "",
+    package: PackageInfo | None = None,
+) -> Report:
     """Scan repositories that :func:`discover` has already found."""
     events = events or ScanEvents()
     started = time.monotonic()
@@ -537,15 +570,28 @@ def scan_discovered(discovery: Discovery, options: ScanOptions, events: ScanEven
     for index, item in enumerate(discovery.targets, 1):
         events.repository_started(item.name, index, len(discovery.targets))
         nested = [root for root in roots if root != item.root and item.root in root.parents]
-        reports.append(scan_repository(item, options, nested, events))
-    return build_report(reports, discovery.total_files, target=target, duration=time.monotonic() - started)
+        reports.append(scan_repository(item, options, nested, events, package=package if not item.relative_root else None))
+    report = build_report(reports, discovery.total_files, target=target, duration=time.monotonic() - started)
+    report.metadata.package = package
+    return report
 
 
-def scan(scan_path: Path, options: ScanOptions | None = None, events: ScanEvents | None = None, *, name: str | None = None, target: str | None = None) -> Report:
-    """Scan a directory or file and return the complete report."""
+def scan(
+    scan_path: Path,
+    options: ScanOptions | None = None,
+    events: ScanEvents | None = None,
+    *,
+    name: str | None = None,
+    target: str | None = None,
+    package: PackageInfo | None = None,
+) -> Report:
+    """Scan a directory or file and return the complete report.
+
+    ``name``, ``target`` and ``package`` describe where a temporary copy came from.
+    """
     options = options or ScanOptions()
     shown = target or str(scan_path)
     discovery = discover(Path(scan_path), name=name, display_path=target, exclude=options.exclude)
     if not discovery.targets:
         raise ScanError(f"No supported files found in {shown}")
-    return scan_discovered(discovery, options, events, target=shown)
+    return scan_discovered(discovery, options, events, target=shown, package=package)

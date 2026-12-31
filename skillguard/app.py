@@ -34,7 +34,7 @@ from skillguard.reports import write_html_report, write_report_json
 from skillguard.reports.console_report import print_header, print_report, severity_style, verdict_style
 from skillguard.reports.markdown_report import write_markdown_report
 from skillguard.reports.sarif_report import write_sarif_report
-from skillguard.sources import open_source
+from skillguard.sources import Source, open_source
 
 __all__ = ["app", "aggregate_findings", "max_level"]
 
@@ -100,7 +100,7 @@ def _fail(message: str) -> None:
 
 @app.command()
 def scan(
-    path: str = typer.Argument(..., help="Directory, file, or GitHub URL to scan. /tree/<branch>/<folder> URLs work too"),
+    path: str = typer.Argument(..., help="Folder, file, archive, GitHub URL, or package such as npm:some-mcp-server or pypi:some-mcp-server"),
     json_report: bool = typer.Option(False, "--json", help="Generate JSON report", rich_help_panel="Reports"),
     html_report: bool = typer.Option(False, "--html", help="Generate HTML report", rich_help_panel="Reports"),
     full: bool = typer.Option(False, "--full", help="Also check dependencies, secrets, Dockerfiles, and CI workflows"),
@@ -162,14 +162,15 @@ def scan(
     if not quiet:
         print_header(console, "SKILLGUARD", "Trust but Verify for AI Agent Skills, MCP Servers, and Plugins")
 
-    def cloning() -> None:
+    def fetching() -> None:
         if not quiet:
-            console.print(f"[bold blue]Cloning GitHub repository [cyan]{escape(path)}[/cyan] into temporary directory...[/bold blue]")
+            console.print(f"[bold blue]Downloading [cyan]{escape(path)}[/cyan] into a temporary directory...[/bold blue]")
 
     try:
-        with open_source(path, cloning) as source:
+        with open_source(path, fetching) as source:
             name = source.name
-            report = _run(source.path, name, path, options, quiet)
+            origin = source.origin
+            report = _run(source, path, options, quiet)
     except ScanError as error:
         _fail(str(error))
     if report is None:
@@ -183,7 +184,7 @@ def scan(
         console.print(f"[{style}]{summary.verdict}[/{style}] trust {summary.overall_trust_score}/100, {len(report.findings)} high or critical findings")
     else:
         if name:
-            console.print(f"Repository Source:\nGitHub\n\nRepository URL:\n{escape(path)}\n\nRepository Name:\n{escape(name)}\n")
+            console.print(f"Repository Source:\n{origin}\n\nRepository URL:\n{escape(path)}\n\nRepository Name:\n{escape(name)}\n")
         print_report(console, report, ai=ai)
     for line in outputs.written:
         console.print(escape(line), soft_wrap=True)
@@ -212,8 +213,8 @@ def gate_failures(report: Report, fail_on: str, min_trust: Optional[int]) -> Lis
     return failures
 
 
-def _run(scan_path: Path, name: Optional[str], shown: str, options: ScanOptions, quiet: bool) -> Optional[Report]:
-    discovery: Discovery = discover(scan_path, name=name, display_path=shown if name else None, exclude=options.exclude)
+def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Optional[Report]:
+    discovery: Discovery = discover(source.path, name=source.name, display_path=shown if source.name else None, exclude=options.exclude)
     if not discovery.targets:
         return None
     if not quiet:
@@ -231,7 +232,7 @@ def _run(scan_path: Path, name: Optional[str], shown: str, options: ScanOptions,
             repository_started=lambda repo, index, total: status.update(f"[bold blue]Scanning repository {index}/{total}: {escape(repo)}..."),
             warning=lambda message: console.print(f"[dim red]{escape(message)}[/]"),
         )
-        return scan_discovered(discovery, options, events, target=shown)
+        return scan_discovered(discovery, options, events, target=shown, package=source.package)
 
 
 # -------------------------------------------------------------------------- rules
@@ -305,7 +306,7 @@ def benchmark_runtime(
 
 @app.command()
 def benchmark(
-    repos_file: str = typer.Argument(..., help="Path to the file containing GitHub repository URLs to scan (one per line)"),
+    repos_file: str = typer.Argument(..., help="File with one GitHub URL or package (npm:name, pypi:name) per line"),
     output: str = typer.Option("benchmark_report.html", "--output", "-o", help="Path to save the HTML benchmark report"),
     full: bool = typer.Option(False, "--full", help="Also check dependencies, secrets, Dockerfiles, and CI workflows"),
 ):
@@ -354,7 +355,7 @@ def benchmark(
 def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:
     """Clone and scan one URL, combining nested projects into a single row."""
     with open_source(url) as source:
-        report = run_scan(source.path, options, name=source.name, target=url)
+        report = run_scan(source.path, options, name=source.name, target=url, package=source.package)
     root = next((r for r in report.repositories if not r.relative_root), report.repositories[0])
     if len(report.repositories) == 1:
         return root

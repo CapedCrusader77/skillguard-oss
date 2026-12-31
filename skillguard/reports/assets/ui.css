@@ -250,6 +250,8 @@ tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--ink); }
 .facts dt { color: var(--muted); font-size: 0.9375rem; }
 .facts dd { font: 700 1.625rem/1.2 var(--display); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .facts dd.text { font-size: 1.125rem; line-height: 1.4; }
+.package .facts { margin-bottom: 0.6rem; }
+.repo:not(:first-child) > .block:first-child { border-top: 1px solid var(--line); padding-top: clamp(1.75rem, 3.5vw, 2.75rem); }
 .observed { display: grid; gap: 0.35rem; font: 0.875rem/1.6 var(--mono); overflow-wrap: anywhere; max-height: 18rem; overflow-y: auto; }
 .notes { display: grid; gap: 0.6rem; }
 .notes li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); gap: 0.4rem; }

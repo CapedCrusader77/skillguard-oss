@@ -53,6 +53,7 @@ _COMMAND_CLAIM_RE = re.compile(
     r"\b(?:shell|terminal|command[- ]line|commands?|subprocess|execut(?:e|es|ing)\s+(?:code|scripts?|programs?)|runs?\s+(?:code|scripts?|programs?)|CLI|git|docker|ffmpeg|compiler?)\b",
     re.I,
 )
+_VARIABLE_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
 
 
@@ -110,7 +111,8 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
     def _documentation(repo_path: Path) -> str:
         """README and SKILL.md prose without code blocks, whose install commands say nothing about the tool."""
         root = repo_path.parent if repo_path.is_file() else repo_path
-        texts = (read_text(root / name) or "" for name in ("README.md", "readme.md", "README.txt", "SKILL.md"))
+        texts = [read_text(root / name) or "" for name in ("README.md", "readme.md", "README.txt", "SKILL.md")]
+        texts += [read_text(path) or "" for path in sorted(root.glob("*.dist-info/METADATA"))[:1]]
         return re.sub(r"```.*?```|`[^`\n]*`", " ", "\n".join(texts), flags=re.S)
 
     @staticmethod
@@ -118,10 +120,12 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
         """Upper-case names in user-facing documentation, such as WEATHER_API_KEY."""
         root = repo_path.parent if repo_path.is_file() else repo_path
         names: set[str] = set()
+        for metadata in sorted(root.glob("*.dist-info/METADATA"))[:1]:
+            names.update(_VARIABLE_RE.findall(read_text(metadata) or ""))
         for name in ("README.md", "README.txt", "readme.md", "README.rst", "SKILL.md", "server.json", "manifest.json", "smithery.yaml", ".env.example"):
             text = read_text(root / name)
             if text:
-                names.update(re.findall(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", text))
+                names.update(_VARIABLE_RE.findall(text))
         return sorted(names)
 
     def extract_profile(self, repo_path: Path) -> ClaimProfile:
@@ -192,6 +196,14 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
                 add_text("README", readme, readme.read_text(encoding="utf-8", errors="ignore"))
             except Exception as exc:
                 warnings.append(f"Could not read {readme.name}: {exc}")
+
+        # An unpacked wheel keeps its README inside the package metadata.
+        for metadata in sorted(root_dir.glob("*.dist-info/METADATA"))[:1]:
+            headers, _, body = (read_text(metadata) or "").partition("\n\n")
+            summary = re.search(r"^Summary:\s*(\S.*)$", headers, re.M)
+            if summary:
+                add_text("manifest", metadata, summary.group(1).strip())
+            add_text("README", metadata, body)
 
         docs_dir = root_dir / "docs"
         if docs_dir.is_dir():

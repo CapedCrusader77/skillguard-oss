@@ -75,9 +75,9 @@ class JobRunner:
         def progress(name: str, index: int, total: int) -> None:
             job.message = f"Scanning {name}" + (f" ({index} of {total})" if total > 1 else "")
 
-        def cloning() -> None:
-            job.message = "Downloading the repository"
+        def fetching() -> None:
+            job.message = "Downloading"
 
-        with open_source(job.target, cloning) as source:
-            report = scan(source.path, job.options, ScanEvents(repository_started=progress), name=source.name, target=job.target)
+        with open_source(job.target, fetching) as source:
+            report = scan(source.path, job.options, ScanEvents(repository_started=progress), name=source.name, target=job.target, package=source.package)
         return self.store.save(report)

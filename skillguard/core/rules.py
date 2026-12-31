@@ -192,6 +192,12 @@ _CATALOG: tuple[Rule, ...] = (
     Rule("DEP007", "Dependency installed from a URL or Git branch", "MEDIUM", SUPPLY_CHAIN,
          "The dependency bypasses the package registry, and its content can change without a version change.",
          "Depend on a registry release, or pin a full commit SHA.", "CWE-829"),
+    Rule("DEP008", "Package was published very recently", "MEDIUM", SUPPLY_CHAIN,
+         "The first version is less than 30 days old. Malicious packages are usually found and removed within days, so a new package has had little scrutiny.",
+         "Wait, or read the source first. Check that the author is who you expect.", "CWE-1357"),
+    Rule("DEP009", "Package was deprecated or withdrawn", "MEDIUM", SUPPLY_CHAIN,
+         "The author marked this version as one that should not be used. It will not get security fixes.",
+         "Use the replacement the author names, or another package.", "CWE-1104"),
     # ------------------------------------------------------------ containers
     Rule("DKR001", "Container runs as root", "HIGH", CONTAINER,
          "The final USER is root, so a container escape or a mounted volume exposes the host as root.", "End the Dockerfile with a non-root USER.", "CWE-250"),

@@ -26,11 +26,11 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from skillguard.core.diff import compare_reports
-from skillguard.core.github_scanner import is_github_url
 from skillguard.engine import ScanError, ScanOptions
 from skillguard.reports.html_report import render_html_report
 from skillguard.reports.markdown_report import render_markdown
 from skillguard.reports.sarif_report import build_sarif
+from skillguard.sources import is_remote
 from skillguard.web import pages
 from skillguard.web.jobs import JobRunner
 from skillguard.web.store import ScanStore
@@ -205,9 +205,9 @@ class _Handler(BaseHTTPRequestHandler):
         target = body.get("target")
         target = target.strip() if isinstance(target, str) else ""
         if not target or len(target) > 1000 or "\0" in target:
-            self._json({"error": "Enter a GitHub address or a folder."}, HTTPStatus.BAD_REQUEST)
+            self._json({"error": "Enter a GitHub address, a package name, or a folder."}, HTTPStatus.BAD_REQUEST)
             return
-        if not is_github_url(target) and "://" not in target:
+        if not is_remote(target) and "://" not in target and not target.startswith(("npm:", "pypi:")):
             # One spelling per folder keeps its scans together in the history.
             target = str(Path(target).expanduser().resolve())
         options = ScanOptions(full=body.get("full") is not False, trust=True, verify_runtime=body.get("runtime") is True and self.server.sandbox_available)
