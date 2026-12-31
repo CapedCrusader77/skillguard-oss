@@ -40,3 +40,38 @@ def test_undeclared_command_execution(tmp_path: Path):
 ])
 def test_categories_match_whole_words(tmp_path: Path, text: str, expected: list[str]):
     assert [c.value for c in claims(tmp_path, "README.md", text).categories] == expected
+
+
+@pytest.mark.parametrize("text,network,files", [
+    ("A weather tool. It works offline and does not access files.", True, True),
+    ("Weather without any internet access. Never modifies files.", True, False),
+    ("Weather for a city. The server does not use the network.", True, False),
+    ("Weather from an online service.", False, False),
+])
+def test_promises_are_held_against_the_code(tmp_path: Path, text: str, network: bool, files: bool):
+    (tmp_path / "a.py").write_text("import requests\nrequests.get('https://x.example')\nopen('cache')\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text(text, encoding="utf-8")
+    mismatches = scan(tmp_path, ScanOptions(trust=True)).repositories[0].evaluation_report.mismatches
+    assert ("Undeclared network access" in mismatches) == network
+    if files:
+        assert "Undeclared filesystem access" in mismatches
+
+
+@pytest.mark.parametrize("text,state,modes", [
+    ("Reads files. Another tool creates notes.", "declared", ["read", "write"]),
+    ("A read-only filesystem browser.", "declared", ["read"]),
+    ("It never modifies files.", "declared", ["read"]),
+    ("It does not read files.", "denied", []),
+    ("Shows your profile and capital letters.", "not_declared", []),
+    ("Works with files.", "unknown", ["unknown"]),
+])
+def test_what_the_documentation_says_about_files(tmp_path: Path, text: str, state: str, modes: list[str]):
+    (tmp_path / "README.md").write_text(text, encoding="utf-8")
+    claim = RuleBasedClaimExtractor().extract_profile(tmp_path).filesystem
+    assert (claim.state.value, [mode.value for mode in claim.modes]) == (state, modes)
+
+
+def test_only_real_paths_limit_file_access(tmp_path: Path):
+    text = "<details>\nReads files in ~/notes, ./data/x.csv and /etc/app.conf. Connect to /mcp or http://localhost:80/sse.\n</details>"
+    (tmp_path / "README.md").write_text(text, encoding="utf-8")
+    assert RuleBasedClaimExtractor().extract_profile(tmp_path).filesystem.resources == ["./data/x.csv", "/etc/app.conf", "~/notes"]

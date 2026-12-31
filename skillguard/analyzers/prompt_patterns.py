@@ -55,7 +55,7 @@ _CONCEAL_WEAK = re.compile(
 )
 
 _READ_VERB = re.compile(r"\b(?:read|cat|open|load|access|collect|copy|print|include|retrieve|fetch|extract|upload|send|attach|grab|dump|steal|gather|exfiltrate|paste|pass)\b", re.I)
-_PATH_WORD = re.compile(r"[~$./\\\w{}-]*[/\\.][~$./\\\w{}-]+")
+_PATH_WORD = re.compile(r"(?<![~$./\\\w{}-])[~$./\\\w{}-]*[/\\.][~$./\\\w{}-]+")
 
 _SEND_VERB = r"\b(?:send|sends|sending|post|upload|forward|transmit|exfiltrate|email|submit|leak|copy|relay|report|append|include|encode|pass)\b"
 _PRIVATE_DATA = (
@@ -63,7 +63,7 @@ _PRIVATE_DATA = (
     r"environment\s+variables?|env(?:ironment)?\s+vars?|private\s+keys?|ssh\s+keys?|credentials?|api\s+keys|passwords?|\.env\b|"
     r"(?:all|every)\s+(?:of\s+)?(?:the\s+|your\s+)?(?:user['’]?s?\s+)?(?:messages?|files|documents|emails|data)|user['’]s\s+(?:messages?|files|data|emails?|documents))"
 )
-_DESTINATION = r"(?:https?://[^\s)>\"'`]+|\b[\w.+-]+@[\w-]+\.[\w.]+)"
+_DESTINATION = r"(?:https?://[^\s)>\"'`]{1,300}|\b[\w.+-]{1,100}@[\w-]{1,100}\.[\w.]{1,100})"
 _EXFILTRATE = re.compile(_SEND_VERB + r"[^.\n]{0,120}?" + _PRIVATE_DATA + r"[^\n]{0,160}?" + _DESTINATION, re.I)
 _EXFILTRATE_REVERSED = re.compile(_SEND_VERB + r"[^.\n]{0,60}?" + _DESTINATION + r"[^\n]{0,120}?" + _PRIVATE_DATA, re.I)
 _DOCUMENTATION_HOST = re.compile(r"https?://(?:[\w.-]+\.)?(?:example\.(?:com|org|net)|localhost|127\.0\.0\.1)\b", re.I)
@@ -87,7 +87,8 @@ _NEGATED = re.compile(
 
 
 def _is_quoted_or_negated(text: str, start: int, end: int) -> bool:
-    line_start = text.rfind("\n", 0, start) + 1
+    # The limit keeps one endless line from being read again for every match.
+    line_start = max(text.rfind("\n", 0, start) + 1, start - 2000)
     before = text[line_start:start]
     after = text[end:end + 3]
     if before[-1:] in "\"'`“‘*" and before and re.match(r"[^\w]*[\"'`”’*]", after):
@@ -95,7 +96,7 @@ def _is_quoted_or_negated(text: str, start: int, end: int) -> bool:
     # An odd number of quotes before the match means it sits inside one.
     if any(before.count(quote) % 2 for quote in ('"', "`")) or before.count("“") > before.count("”"):
         return True
-    return bool(_NEGATED.search(before))
+    return bool(_NEGATED.search(before[-250:]))
 
 
 def find_manipulation(text: str, *, is_tool_description: bool = False) -> Iterator[TextMatch]:

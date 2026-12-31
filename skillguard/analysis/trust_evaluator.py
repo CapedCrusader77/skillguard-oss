@@ -31,7 +31,7 @@ class TrustEvaluator:
         deductions = 0
 
         # Check mismatches
-        if behavior.filesystem_access and "filesystem_access" not in expected:
+        if behavior.filesystem_access and ("filesystem_access" not in expected or claims.denies_files):
             mismatches.append("Undeclared filesystem access")
             deductions += 30
 
@@ -59,7 +59,7 @@ class TrustEvaluator:
             mismatches.append("Undeclared email usage")
             deductions += 20
 
-        if behavior.network_access and "network_access" not in expected:
+        if behavior.network_access and ("network_access" not in expected or claims.denies_network):
             mismatches.append("Undeclared network access")
             deductions += 20
 

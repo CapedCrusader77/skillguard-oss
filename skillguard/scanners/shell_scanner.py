@@ -9,31 +9,34 @@ from skillguard.core.startup_paths import deleted_folder, is_startup_command, lo
 from skillguard.models.finding import Finding, make_finding
 
 _SHELL = r"(?:sudo\s+(?:-\S+\s+)*)?(?:/(?:usr/)?bin/)?(?:env\s+)?(?:ba|z|da|k)?sh\b"
+# Every gap has a limit. Without one, a long line of "curl curl curl" takes
+# minutes, which is enough to stop a build or hide the file behind a timeout.
 RE_DOWNLOAD_TO_SHELL = re.compile(
-    rf"\b(?:curl|wget|fetch)\b[^\n;&]*\|\s*{_SHELL}"
+    rf"\b(?:curl|wget|fetch)\b[^\n;&]{{0,1000}}\|\s*{_SHELL}"
     rf"|{_SHELL}\s+(?:-c\s+)?[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
     rf"|\b(?:eval|source|\.)\s+[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
-    r"|\b(?:curl|wget)\b[^\n;&]*\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby)\b",
+    r"|\b(?:curl|wget)\b[^\n;&]{0,1000}\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby)\b",
     re.I,
 )
 RE_DECODE_TO_SHELL = re.compile(
-    rf"\bbase64\s+(?:-d|-D|--decode)\b[^\n;&]*\|\s*(?:{_SHELL}|python3?\b|node\b|perl\b)"
-    r"|\beval\s+[\"']?(?:\$\(|`)[^\n]*\bbase64\s+(?:-d|-D|--decode)\b"
-    rf"|\bxxd\s+-r\b[^\n;&]*\|\s*{_SHELL}",
+    rf"\bbase64\s+(?:-d|-D|--decode)\b[^\n;&]{{0,1000}}\|\s*(?:{_SHELL}|python3?\b|node\b|perl\b)"
+    r"|\beval\s+[\"']?(?:\$\(|`)[^\n]{0,1000}\bbase64\s+(?:-d|-D|--decode)\b"
+    rf"|\bxxd\s+-r\b[^\n;&]{{0,1000}}\|\s*{_SHELL}",
     re.I,
 )
 RE_REVERSE_SHELL = re.compile(
-    r"/dev/(?:tcp|udp)/[^\s/]+/\d+"
-    r"|\bn(?:c|cat|etcat)\b[^\n|;]*\s-(?:e|c)\s*\S"
-    r"|\bmkfifo\b[^\n]*\bn(?:c|cat)\b"
-    r"|\bsocat\b[^\n]*\bexec:",
+    r"/dev/(?:tcp|udp)/[^\s/]{1,300}/\d+"
+    r"|\bn(?:c|cat|etcat)\b[^\n|;]{0,1000}\s-(?:e|c)\s*\S"
+    r"|\bmkfifo\b[^\n]{0,1000}\bn(?:c|cat)\b"
+    r"|\bsocat\b[^\n]{0,1000}\bexec:",
     re.I,
 )
 _RE_UPLOAD = re.compile(
-    r"\b(?:curl|wget)\b[^\n]*(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|--post-data|--post-file)[=\s]+(?P<body>[^\n]*)", re.I
+    r"\b(?:curl|wget)\b[^\n]{0,1000}(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|--post-data|--post-file)[=\s]+(?P<body>[^\n]*)", re.I
 )
 _RE_ENV_DUMP = re.compile(r"\$\(\s*(?:printenv|env|export|set)\s*(?:\||\))|`\s*(?:printenv|env)\s*`|@/proc/self/environ")
-_RE_PIPE_UPLOAD = re.compile(r"\b(?:printenv|env|export\s+-p|cat\s+(?P<file>\S+))\s*(?:\|[^\n|]*)*\|\s*(?:curl|wget|nc|ncat)\b", re.I)
+_RE_PIPE_UPLOAD = re.compile(r"\b(?:printenv|env|export\s+-p|cat\s+(?P<file>\S{1,300}))\s*(?:\|[^\n|]{0,300}){0,8}\|\s*(?:curl|wget|nc|ncat)\b", re.I)
+_RE_PADDING = re.compile(r"[ \t]{2,}")
 _RE_CLIENT = re.compile(r"(?<![\w./-])(?:curl|wget)\s+(?!-V|--version)")
 _RE_DELETE = re.compile(r"(?<![\w./-])rm\s+(?:-\w*\s+)*-\w*[rR]\w*")
 _RE_EVAL = re.compile(r"(?<![\w./-])eval\s+[\"']?\$")
@@ -58,6 +61,8 @@ class ShellScanner:
             findings.append(make_finding(rule_id, self.relative_path, number, message, **options))
 
         for number, line in logical_lines(content):
+            # Padding must not push the parts of a command out of reach.
+            line = _RE_PADDING.sub(" ", line)
             if not line or line.startswith("#"):
                 continue
             if RE_DOWNLOAD_TO_SHELL.search(line):

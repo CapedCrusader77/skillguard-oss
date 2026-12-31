@@ -262,7 +262,7 @@ def _print_runtime(console: Console, repository: RepositoryReport, several: bool
         rows = [
             ("Result", f"[bold]{verification.verification_score}[/bold] of 100"),
             ("Observed", ", ".join((
-                counted(len(runtime.tools), "tool"),
+                counted(sum(1 for tool in runtime.tools if tool.called), "tool") + " used",
                 counted(len(runtime.files_touched), "file"),
                 counted(len(runtime.network_connections), "connection"),
                 counted(len(runtime.subprocesses), "program"),

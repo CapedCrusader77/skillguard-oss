@@ -30,7 +30,7 @@ _DOCKER_HOST_ACCESS = re.compile(
 )
 _WHOLE_DISK = re.compile(r"^(?:/|~/?|\$\{?HOME\}?/?|%USERPROFILE%\\?|/(?:home|Users)(?:/[^/]+)?/?|/root/?|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users(?:[\\/][^\\/]+)?[\\/]?)$")
 _UNRESTRICTED_PERMISSION = re.compile(r"^(?:\*|Bash(?:\(\s*\*?(?::\*)?\s*\))?|mcp__\*|Shell(?:\(\*\))?|run_shell_command)$")
-_ENV_DUMP = re.compile(r"\b(?:printenv|env)\b[^\n]*\|\s*(?:curl|wget|nc)\b|\$\(\s*(?:printenv|env)\s*\)")
+_ENV_DUMP = re.compile(r"\b(?:printenv|env)\b[^\n]{0,1000}\|\s*(?:curl|wget|nc)\b|\$\(\s*(?:printenv|env)\s*\)")
 
 
 @register_analyzer

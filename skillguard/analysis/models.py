@@ -27,6 +27,8 @@ class ProjectClaims(BaseModel):
     categories: list[ClaimedCategory] = Field(default_factory=list, description="Extracted category classifications")
     documented_variables: list[str] = Field(default_factory=list, description="Environment variable names found in the documentation")
     declares_commands: bool | None = Field(None, description="Whether the documentation says that the project runs programs; None when unknown")
+    denies_network: bool = Field(False, description="The documentation promises that the network is not used")
+    denies_files: bool = Field(False, description="The documentation promises that files are not used")
 
 class BehaviorProfile(BaseModel):
     filesystem_access: bool = Field(False, description="Project reads/writes to local files or walks directory structures")

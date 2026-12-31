@@ -21,7 +21,7 @@ PROVIDER_PATTERNS: dict[str, re.Pattern[str]] = {
     "npm token": re.compile(r"\bnpm_[a-zA-Z0-9]{36}\b"),
     "PyPI token": re.compile(r"\bpypi-AgEIcHlwaS5vcmc[\w\-]{40,}"),
     "SendGrid key": re.compile(r"\bSG\.[\w\-]{20,24}\.[\w\-]{39,45}"),
-    "JSON Web Token": re.compile(r"\beyJ[a-zA-Z0-9_\-]{8,}\.eyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}"),
+    "JSON Web Token": re.compile(r"\beyJ[a-zA-Z0-9_\-]{8,4000}\.eyJ[a-zA-Z0-9_\-]{8,4000}\.[a-zA-Z0-9_\-]{8,}"),
 }
 
 # Spans lines, and needs key material after the header: code that merely prints

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from skillguard.core.files import is_inside, read_text
+from skillguard.scanners.python_scanner import parse_source
 
 _SKIPPED_FOLDERS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
 # Name, extras, versions, and markers. Options, paths, and URLs do not match.
@@ -158,7 +159,7 @@ def _read_setup(folder: Path) -> list[str]:
     if listed.strip():
         return listed.splitlines()
     try:
-        tree = ast.parse(read_text(folder / "setup.py") or "")
+        tree = parse_source(read_text(folder / "setup.py") or "")
     except (SyntaxError, ValueError, RecursionError):
         return []
     named = {node.targets[0].id: node.value for node in ast.walk(tree) if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}

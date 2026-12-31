@@ -434,7 +434,7 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
         return _block(prefix, "runtime", "What happened when it ran", content, "Sandboxed run", nav_label="Runtime")
     facts = (
         ("Runtime score", f"{verification.verification_score}"),
-        ("Tools offered", str(len(runtime.tools))),
+        ("Tools used", f"{sum(1 for tool in runtime.tools if tool.called)} of {len(runtime.tools)}" if runtime.tools else "0"),
         ("Files", str(len(runtime.files_touched))),
         ("Connections", str(len(runtime.network_connections))),
         ("Programs started", str(len(runtime.subprocesses))),
@@ -447,12 +447,18 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
     )
     observed = "".join(
         _observed(title, lines) for title, lines in (
-            ("Tools offered", [tool.name for tool in runtime.tools]),
-            ("Files", [f"{', '.join(item.modes)}  {item.path}" for item in runtime.files_touched]),
-            ("Connections", [f"{item.operation}  {item.address}{f':{item.port}' if item.port is not None else ''}" for item in runtime.network_connections]),
-            ("Programs", [" ".join(item.arguments) or item.executable for item in runtime.subprocesses]),
+            ("Files", [(f"{', '.join(item.modes)}  {item.path}", item.tools) for item in runtime.files_touched]),
+            ("Connections", [(f"{_ACTIONS.get(item.operation, item.operation)}  {item.address}{f':{item.port}' if item.port else ''}", item.tools) for item in runtime.network_connections]),
+            ("Programs", [(" ".join(item.arguments) or item.executable, item.tools) for item in runtime.subprocesses]),
         ) if lines
     )
+    offered = "".join(
+        f'<li>{e(tool.name)}{"" if tool.answered else _UNANSWERED if tool.called else _UNUSED}</li>' for tool in runtime.tools[:200]
+    )
+    if offered:
+        observed += f'<div class="wide"><h3>Tools it offers</h3><ul class="observed spread">{offered}</ul></div>'
+    if runtime.arguments:
+        observed += f'<p class="muted wide">Started as its README shows, with harmless values: <code>{e(" ".join(runtime.arguments))}</code></p>'
     placeholders = ""
     if runtime.placeholder_variables:
         placeholders = f'<p class="muted" style="margin-top:1rem">Started with made-up values for {e(", ".join(runtime.placeholder_variables))}, because it does not start without them.</p>'
@@ -460,13 +466,23 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
         f'<dl class="facts">{figures}</dl>'
         + (f'<ul class="notes">{problems}</ul>' if problems else f'<p class="tag good">{icon("good")}Nothing beyond its description was observed.</p>')
         + placeholders
-        + (f'<div class="columns" style="margin-top:1.75rem">{observed}</div>' if observed else "")
+        + (f'<div class="columns runtime">{observed}</div>' if observed else "")
     )
-    return _block(prefix, "runtime", "What happened when it ran", content, f"One sandboxed run of {runtime.entrypoint or 'the entry point'}. Its connections were blocked and recorded", nav_label="Runtime")
+    return _block(prefix, "runtime", "What happened when it ran", content, f"One sandboxed run of {runtime.entrypoint or 'the entry point'}, with made-up input. Connections were blocked and recorded", nav_label="Runtime")
 
 
-def _observed(title: str, lines: list[str]) -> str:
-    return f'<div><h3 style="margin-bottom:.4rem">{title}</h3><ul class="observed">{"".join(f"<li>{e(line)}</li>" for line in lines[:200])}</ul></div>'
+_ACTIONS = {"resolve": "looks up", "connect": "connects to", "bind": "listens on"}
+_UNANSWERED = ' <span class="when">did not answer</span>'
+_UNUSED = ' <span class="when">not used</span>'
+
+
+def _observed(title: str, lines: list[tuple[str, list[str]]]) -> str:
+    def when(tools: list[str]) -> str:
+        names = ", ".join(tools[:3]) + (f" and {len(tools) - 3} more" if len(tools) > 3 else "")
+        return f' <span class="when">{e(f"while using {names}" if tools else "at the start")}</span>'
+
+    items = "".join(f"<li>{e(line)}{when(tools)}</li>" for line, tools in lines[:200])
+    return f'<div><h3>{title}</h3><ul class="observed">{items}</ul></div>'
 
 
 # ----------------------------------------------------------------------- coverage

@@ -440,7 +440,11 @@ def _verdict_reasons(
     if evaluation and evaluation.ai_verdict and evaluation.ai_verdict != "SAFE":
         reasons.append(f"The AI review says: {evaluation.ai_verdict.lower()}")
     if verification and verification.verification_available and verification.findings:
-        reasons.append(f"Running it showed {count(len(verification.findings), 'action')} beyond its description")
+        severe = [item.message for item in verification.findings if item.severity.upper() == "CRITICAL"]
+        rest = len(verification.findings) - len(severe[:3])
+        reasons += [f"In the sandbox: {message}" for message in severe[:3]]
+        if rest:
+            reasons.append(f"Running it showed {count(rest, 'other action' if severe else 'action')} beyond its description")
     elif verification and not verification.verification_available:
         reasons.append(f"The runtime check did not complete: {verification.runtime_profile.error or verification.runtime_profile.status}")
     if unread:

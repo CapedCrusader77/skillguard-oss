@@ -14,9 +14,9 @@ _RE_SCRIPT = re.compile(r"^(\s*)(-\s+)?script\s*:\s*(.*)$")
 _RE_PLAIN_VALUE = re.compile(r"^(?:-\s*)?([\w\-]+)\s*:\s*[\"']?([^\"'\s${}#][^\"'\s]{10,})[\"']?\s*(?:#.*)?$")
 # Event fields that anyone who can open an issue or pull request can write.
 _RE_UNTRUSTED = re.compile(
-    r"\$\{\{[^}]*\bgithub\.(?:head_ref\b|event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.(?:ref|label|repo\.\w+))"
-    r"|comment\.body|review\.body|review_comment\.body|discussion\.(?:title|body)|pages\b[^}]*page_name"
-    r"|commits\b[^}]*\.(?:message|author\.\w+)|head_commit\.(?:message|author\.\w+)|workflow_run\.(?:head_branch|head_commit[\w.]*|display_title)))",
+    r"\$\{\{[^}]{0,500}\bgithub\.(?:head_ref\b|event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.(?:ref|label|repo\.\w+))"
+    r"|comment\.body|review\.body|review_comment\.body|discussion\.(?:title|body)|pages\b[^}]{0,200}page_name"
+    r"|commits\b[^}]{0,200}\.(?:message|author\.\w+)|head_commit\.(?:message|author\.\w+)|workflow_run\.(?:head_branch|head_commit[\w.]*|display_title)))",
     re.I,
 )
 _RE_PR_CHECKOUT = re.compile(r"github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)|refs/pull/", re.I)
@@ -45,7 +45,7 @@ class GithubActionsAnalyzer(BaseAnalyzer):
 
     def _scan_workflow(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         script_indent: int | None = None
-        runs_for_forks = bool(re.search(r"^\s*(?:-\s*)?pull_request_target\b|^on\s*:.*\bpull_request_target\b", content, re.M))
+        runs_for_forks = bool(re.search(r"^[ \t]*(?:-[ \t]*)?pull_request_target\b|^on[ \t]*:.*\bpull_request_target\b", content, re.M))
 
         for number, line in enumerate(content.splitlines(), 1):
             clean = line.strip()

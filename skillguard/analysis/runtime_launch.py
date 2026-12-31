@@ -162,7 +162,7 @@ def _wheel_plan(root: Path) -> LaunchPlan | None:
     except OSError:
         raise LaunchError("The package has no command to start") from None
     section = re.search(r"\[console_scripts\]\s*\n(.*?)(?:\n\[|\Z)", text, re.S)
-    script = re.search(r"^\s*([\w.-]+)\s*=\s*([\w.]+)\s*:\s*([\w.]+)", section.group(1), re.M) if section else None
+    script = re.search(r"^[ \t]*([\w.-]+)\s*=\s*([\w.]+)\s*:\s*([\w.]+)", section.group(1), re.M) if section else None
     if script is None:
         raise LaunchError("The package has no command to start")
     name, module, function = script.groups()

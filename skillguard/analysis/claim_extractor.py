@@ -20,6 +20,7 @@ from skillguard.analysis.models import (
     ResourceClaim,
 )
 from skillguard.core.files import read_text
+from skillguard.scanners.python_scanner import parse_source
 
 CATEGORY_KEYWORDS = {
     ClaimedCategory.WEATHER: ["weather", "forecast", "meteorology", "temperature", "rain", "snow", "climate"],
@@ -49,7 +50,9 @@ _READ_RE = re.compile(r"\b(read|reads|reading|view|views|list|lists|inspect|look
 _WRITE_RE = re.compile(r"\b(write|writes|writing|create|creates|edit|update|modify|save|saves|send|delete|remove)\b", re.I)
 _DOMAIN_RE = re.compile(r"(?:https?://)?([a-z0-9][a-z0-9.-]+\.[a-z]{2,})(?::(\d+))?", re.I)
 _PATH_RE = re.compile(r"(?<![\w])(?:~|/|\.\.?/)[\w./${}*?\-]+")
-_READ_ONLY_RE = re.compile(r"\bread[- ]only\b|\bonly\s+reads?\b", re.I)
+_READ_ONLY_RE = re.compile(
+    r"\bread[- ]only\b|\bonly\s+reads?\b|\b(?:(?:does|do|will)\s+not|never)\s+(?:write|modify|modifie|change|delete|touch)(?:e?s)?\s+(?:any\s+|your\s+)?(?:files?|disk|filesystem)\b", re.I
+)
 _FILE_WORDS = re.compile(r"\b(?:files?|filesystems?|directory|directories|folders?|disks?|knowledge\s+graph|notes?)\b", re.I)
 _NETWORK_WORDS = re.compile(r"\b(?:network|https?|apis?|web|webpages?|websites?|internet|online|domains?|urls?|downloads?)\b", re.I)
 _PROGRAM_WORDS = re.compile(r"\b(?:subprocess(?:es)?|shell|terminal|commands?|executes?|executing|runs?\s+(?:a\s+)?process(?:es)?)\b", re.I)
@@ -57,12 +60,18 @@ _SYSTEM_WORDS = re.compile(r"\b(?:environment\s+variables?|credentials?|secrets?
 # "/mcp" is an address on a server and "</details>" ends an element.
 _ROOTS = ("/tmp", "/etc", "/var", "/home", "/usr", "/opt", "/root", "/dev", "/proc", "/data", "/workspace")
 _FILE_DENIAL_RE = re.compile(
-    r"(?:\b(?:does|do|did|will|would|should|must)\s+not\s+(?:access|use|read|write|touch|modify)\s+(?:any\s+)?(?:files?|filesystem|file\s+system|directories?|folders?|disk)\b"
+    r"(?:\b(?:does|do|did|will|would|should|must)\s+not\s+(?:access|use|read|open|need)\s+(?:any\s+|your\s+)?(?:files?|filesystem|file\s+system|directories?|folders?|disk)\b"
     r"|\bno\s+(?:files?|filesystem|file\s+system|directories?|folders?|disk)\s+(?:access|use|reading|writing)\b)",
     re.I,
 )
 
 
+_NETWORK_DENIAL_RE = re.compile(
+    r"\b(?:works?|runs?|fully|completely|entirely|100%)\s+offline\b"
+    r"|\b(?:no|without(?:\s+any)?|never\s+(?:uses|accesses|contacts)(?:\s+the)?)\s+(?:network|internet)(?:\s+(?:access|connections?|requests?|calls?))?\b"
+    r"|\b(?:does|do|will)\s+not\s+(?:access|use|connect\s+to|contact|need)\s+(?:the\s+|any\s+)?(?:network|internet)\b",
+    re.I,
+)
 _COMMAND_CLAIM_RE = re.compile(
     r"\b(?:shell|terminal|command[- ]line|commands?|subprocess|execut(?:e|es|ing)\s+(?:code|scripts?|programs?)|runs?\s+(?:code|scripts?|programs?)|CLI|git|docker|ffmpeg|compiler?)\b",
     re.I,
@@ -86,7 +95,7 @@ def _first_sentence(content: str) -> str:
     content = _FRONTMATTER_RE.sub("", content, count=1)
     fenced = False
     for line in content.splitlines():
-        clean = line.strip()
+        clean = line.strip()[:2000]
         if clean.startswith(("```", "~~~")):
             fenced = not fenced
             continue
@@ -116,6 +125,8 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
             claimed_purpose=profile.claimed_purpose,
             categories=profile.categories,
             documented_variables=self._documented_variables(repo_path),
+            denies_network=bool(_NETWORK_DENIAL_RE.search(profile.claimed_purpose) or _NETWORK_DENIAL_RE.search(self._documentation(repo_path))),
+            denies_files=bool(_FILE_DENIAL_RE.search(profile.claimed_purpose) or _FILE_DENIAL_RE.search(self._documentation(repo_path))),
             declares_commands=any(
                 _COMMAND_CLAIM_RE.search(item) for item in (profile.claimed_purpose, self._documentation(repo_path))
             ),
@@ -232,8 +243,8 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
         imports: set[str] = set()
         for path in self._python_files(root_dir, target):
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"), filename=str(path))
-            except (OSError, SyntaxError) as exc:
+                tree = parse_source(path.read_text(encoding="utf-8", errors="ignore"), str(path))
+            except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as exc:
                 warnings.append(f"Could not parse {path}: {exc}")
                 continue
             for node in ast.walk(tree):
@@ -331,7 +342,9 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
                 read_only = bool(_READ_ONLY_RE.search(text))
                 modes = [AccessMode.READ] if read_only else self._modes(text, AccessMode.READ, AccessMode.WRITE)
                 self._merge_claim(profile.filesystem, modes, _paths(text), evidence, read_only=read_only)
-        if _NETWORK_WORDS.search(text):
+        if _NETWORK_DENIAL_RE.search(text):
+            self._deny_claim(profile.network, evidence)
+        elif _NETWORK_WORDS.search(text):
             matches = list(_DOMAIN_RE.finditer(text))
             domains = [m.group(1).lower() for m in matches if m.group(1).lower().rsplit(".", 1)[-1] not in {"json", "yaml", "yml", "toml", "txt", "md", "py", "js", "ts"}]
             self._merge_claim(profile.network, [AccessMode.CONNECT], domains, evidence,
@@ -403,7 +416,7 @@ def _paths(text: str) -> list[str]:
     """File paths that a text names, without web routes and closing tags."""
     found = []
     for match in _PATH_RE.finditer(text):
-        path = match.group(0)
+        path = match.group(0).rstrip(".")
         if text[max(0, match.start() - 1):match.start()] in {"<", ":", "/"} or path.startswith("//"):
             continue
         name = path.rstrip("/").rpartition("/")[2]

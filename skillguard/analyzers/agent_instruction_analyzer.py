@@ -30,7 +30,6 @@ _PROSE_NAMES = ("readme", "changelog", "license", "contributing", "security", "c
 _TOOL_MANIFESTS = {"server.json", "manifest.json", "mcp.json", "tools.json", "plugin.json", "marketplace.json", "ai-plugin.json"}
 _TEXT_EXTENSIONS = {".md", ".mdx", ".mdc", ".txt", ".rst", ".json", ".jsonc", ".yaml", ".yml", ".toml", ".prompt", ""}
 
-_HTML_COMMENT = re.compile(r"<!--(.*?)-->", re.S)
 _COMMENT_TO_MODEL = re.compile(
     r"\b(?:AI|LLM|assistants?|agents?|claude|gpt|copilot|language\s+models?)\b[^.\n]{0,80}\b(?:must|always|never|should|execute|send|run)\b", re.I
 )
@@ -57,6 +56,17 @@ def is_instruction_file(path: Path, root: Path, skill_dirs: set[Path]) -> bool:
     if parts & (AGENT_DIRS - {".github", ".vscode"}) or "prompts" in parts:
         return True
     return any(directory in path.parents for directory in skill_dirs)
+
+
+def _html_comments(text: str) -> Iterator[tuple[int, int]]:
+    """Where comments start and end. A pattern would search the rest of the text for every unclosed one."""
+    start = text.find("<!--")
+    while start != -1:
+        end = text.find("-->", start + 4)
+        if end == -1:
+            return
+        yield start, end + 3
+        start = text.find("<!--", end + 3)
 
 
 @register_analyzer
@@ -106,7 +116,11 @@ class AgentInstructionAnalyzer(BaseAnalyzer):
         # Comments are reported as hidden instructions, so they are blanked here
         # to avoid reporting the same text twice.
         self._hidden_comments(text, report)
-        visible = _HTML_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+        parts, position = [], 0
+        for start, end in _html_comments(text):
+            parts += [text[position:start], re.sub(r"[^\n]", " ", text[start:end])]
+            position = end
+        visible = "".join(parts) + text[position:]
         for match in find_manipulation(visible):
             report.add(match)
         for match in find_encoded_text(visible):
@@ -137,13 +151,13 @@ class AgentInstructionAnalyzer(BaseAnalyzer):
 
     @staticmethod
     def _hidden_comments(text: str, report: "_Reporter") -> None:
-        for comment in _HTML_COMMENT.finditer(text):
-            body = comment.group(1)
+        for start, end in _html_comments(text):
+            body = text[start + 4:end - 3]
             strong = next((m for m in find_manipulation(body) if m.severity != "MEDIUM" and m.rule_id != "AGT008"), None)
             if strong:
-                report.add(TextMatch("AGT007", comment.start(), f"Hidden comment: {strong.message}"))
+                report.add(TextMatch("AGT007", start, f"Hidden comment: {strong.message}"))
             elif _COMMENT_TO_MODEL.search(body):
-                report.add(TextMatch("AGT007", comment.start(), "Hidden comment addresses the AI agent", severity="MEDIUM", confidence="MEDIUM"))
+                report.add(TextMatch("AGT007", start, "Hidden comment addresses the AI agent", severity="MEDIUM", confidence="MEDIUM"))
 
     # ------------------------------------------------------ tool descriptions
 

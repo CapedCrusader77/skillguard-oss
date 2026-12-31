@@ -10,6 +10,8 @@ from skillguard.models.finding import Finding, make_finding
 _REGEX_PRECEDERS = set("(,=:[!&|?{};\n+-*%~^<>")
 _REGEX_KEYWORDS = re.compile(r"(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|await|yield)$")
 
+# Longer ones exist only in files made to waste time.
+_RE_REGEX = re.compile(r"/(?:[^/\\\[\n]|\\[^\n]|\[(?:[^\]\\\n]|\\[^\n]){0,1000}\]){1,5000}/")
 _RE_PLAIN = re.compile(r"[^/'\"`]+")
 
 # Functions exported by child_process and friends, by the rule they map to.
@@ -36,14 +38,14 @@ _FS_MODULES = r"(?:node:)?fs(?:/promises)?|fs-extra"
 _FS_LABELS = {"FIL101": "readFile", "FIL102": "writeFile", "FIL103": "open", "FIL104": "delete"}
 _PROCESS_LABELS = {"CMD101": "child_process.exec", "CMD102": "child_process.spawn", "CMD103": "child_process.execSync", "CMD104": "child_process.execFile/fork"}
 
-_IDENT = r"[A-Za-z_$][\w$]*"
+_IDENT = r"[A-Za-z_$][\w$]{0,200}"
 _RE_NAMED_IMPORT = re.compile(
-    r"(?:import\s+(?:type\s+)?(?:" + _IDENT + r"\s*,\s*)?\{(?P<es>[^}]*)\}\s*from\s*|(?:const|let|var)\s*\{(?P<cjs>[^}]*)\}\s*=\s*(?:await\s+import\s*\(\s*|require\s*\(\s*))"
-    r"['\"](?P<module>[^'\"]+)['\"]"
+    r"(?:import\s+(?:type\s+)?(?:" + _IDENT + r"\s*,\s*)?\{(?P<es>[^}]{0,4000})\}\s*from\s*|(?:const|let|var)\s*\{(?P<cjs>[^}]{0,4000})\}\s*=\s*(?:await\s+import\s*\(\s*|require\s*\(\s*))"
+    r"['\"](?P<module>[^'\"]{1,300})['\"]"
 )
 _RE_NAMESPACE_IMPORT = re.compile(
-    r"(?:import\s+(?:\*\s+as\s+)?(?P<es>" + _IDENT + r")\s*(?:,\s*\{[^}]*\}\s*)?from\s*|(?:const|let|var)\s+(?P<cjs>" + _IDENT + r")\s*(?::[^=]+)?=\s*(?:await\s+import\s*\(\s*|require\s*\(\s*))"
-    r"['\"](?P<module>[^'\"]+)['\"]\s*\)?(?:\s*\.\s*(?P<member>" + _IDENT + r"))?"
+    r"(?:import\s+(?:\*\s+as\s+)?(?P<es>" + _IDENT + r")\s*(?:,\s*\{[^}]{0,4000}\}\s*)?from\s*|(?:const|let|var)\s+(?P<cjs>" + _IDENT + r")\s*(?::[^=]{1,200})?=\s*(?:await\s+import\s*\(\s*|require\s*\(\s*))"
+    r"['\"](?P<module>[^'\"]{1,300})['\"]\s*\)?(?:\s*\.\s*(?P<member>" + _IDENT + r"))?"
 )
 _RE_PROMISIFY = re.compile(r"(?:const|let|var)\s+(" + _IDENT + r")\s*=\s*(?:util\s*\.\s*)?promisify\s*\(\s*(?:(" + _IDENT + r")\s*\.\s*)?(" + _IDENT + r")\s*\)")
 
@@ -53,11 +55,11 @@ _RE_HTTP = re.compile(r"\bhttp\s*\.\s*(?:request|get)\s*\(")
 _RE_HTTPS = re.compile(r"\bhttps\s*\.\s*(?:request|get)\s*\(")
 _RE_OTHER_CLIENT = re.compile(r"(?<![\w$.])(?:got|ky|superagent|undici|needle)\s*(?:\.\s*\w+\s*)?\(|\bnew\s+WebSocket\s*\(|\bnet\s*\.\s*(?:connect|createConnection)\s*\(")
 _RE_ENV = re.compile(r"\bprocess\s*(?:\.\s*env\b|\[\s*['\"]env['\"]\s*\])|\bDeno\s*\.\s*env\b|\bBun\s*\.\s*env\b")
-_RE_EVAL = re.compile(r"(?<![\w$.])(?:eval|(?:globalThis|window)\s*\.\s*eval)\s*\(\s*(?!\s*(?:'[^']*'|\"[^\"]*\"|`[^`$]*`)\s*\))(?!\s*\))")
+_RE_EVAL = re.compile(r"(?<![\w$.])(?:eval|(?:globalThis|window)\s*\.\s*eval)\s*\(\s*(?!\s*(?:'[^']{0,1000}'|\"[^\"]{0,1000}\"|`[^`$]{0,1000}`)\s*\))(?!\s*\))")
 _RE_FUNCTION = re.compile(r"\bnew\s+Function\s*\((?!\s*\))|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(|\bnew\s+vm\s*\.\s*Script\s*\(")
 _RE_TLS_OFF = re.compile(r"\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\b[^\n]{0,8}=\s*['\"]?0")
-_RE_DECODE = re.compile(r"\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^)]*,\s*['\"](?:base64|hex)['\"]\s*\)")
-_RE_DECODED_NAME = re.compile(r"(?:const|let|var)\s+(" + _IDENT + r")\s*(?::[^=]+)?=\s*[^;\n]*(?:\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^)]*,\s*['\"](?:base64|hex)['\"])")
+_RE_DECODE = re.compile(r"\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^)]{0,1000},\s*['\"](?:base64|hex)['\"]\s*\)")
+_RE_DECODED_NAME = re.compile(r"(?:const|let|var)\s+(" + _IDENT + r")\s*(?::[^=]{1,200})?=\s*[^;\n]{0,1000}(?:\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^)]{0,1000},\s*['\"](?:base64|hex)['\"])")
 _RE_ENV_DUMP = re.compile(r"(?:JSON\s*\.\s*stringify\s*\(\s*|\.\.\.\s*|Object\s*\.\s*(?:entries|assign|keys|fromEntries)\s*\([^)]{0,40}|(?:body|data|env)\s*:\s*)process\s*\.\s*env\b(?!\s*[.\[])")
 _RE_NETWORK = re.compile(r"(?<![\w$.])fetch\s*\(|\baxios\b|\bhttps?\s*\.\s*request\s*\(|\bsendBeacon\s*\(|\bWebSocket\b")
 _RE_STRING = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\]|\\.)*)`")
@@ -69,8 +71,8 @@ _RE_PATH_PART = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?
 _PATH_WORDS = {"path", "join", "resolve", "os", "normalize", "String", "await"}
 
 _RE_TOOL_FILE = re.compile(r"@modelcontextprotocol/|\.\s*(?:tool|registerTool|addTool)\s*\(|CallToolRequestSchema|\btool\s*\(\s*\{")
-_RE_TOOL_PARAMS = re.compile(r"(?:async\s*)?\(\s*\{([^}]*)\}\s*(?::[^)]*)?(?:,[^)]*)?\)\s*=>")
-_RE_ARGUMENT_SOURCE = re.compile(r"(?:const|let|var)\s*(?:\{([^}]*)\}|(" + _IDENT + r"))\s*(?::[^=]+)?=\s*[^;\n]*\b(?:params\s*\.\s*arguments|request\s*\.\s*params|args|input)\b")
+_RE_TOOL_PARAMS = re.compile(r"(?:async\s*)?\(\s*\{([^}]{0,4000})\}\s*(?::[^)]{0,1000})?(?:,[^)]{0,1000})?\)\s*=>")
+_RE_ARGUMENT_SOURCE = re.compile(r"(?:const|let|var)\s*(?:\{([^}]{0,4000})\}|(" + _IDENT + r"))\s*(?::[^=]{1,200})?=\s*[^;\n]{0,1000}\b(?:params\s*\.\s*arguments|request\s*\.\s*params|args|input)\b")
 
 
 def strip_comments(source: str) -> str:
@@ -134,21 +136,9 @@ def _string_end(source: str, start: int) -> int:
 
 
 def _regex_end(source: str, start: int) -> int:
-    index, in_class = start + 1, False
-    while index < len(source) and source[index] != "\n":
-        char = source[index]
-        if char == "\\":
-            index += 2
-            continue
-        if char == "[":
-            in_class = True
-        elif char == "]":
-            in_class = False
-        elif char == "/" and not in_class:
-            return index + 1
-        index += 1
+    literal = _RE_REGEX.match(source, start)
     # No closing slash on this line, so it was a division.
-    return start + 1
+    return literal.end() if literal else start + 1
 
 
 def _call_arguments(line: str, start: int, limit: int = 600) -> str:

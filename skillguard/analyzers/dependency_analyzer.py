@@ -262,7 +262,7 @@ class DependencyAnalyzer(BaseAnalyzer):
         names = set(re.findall(r"node_modules/((?:@[\w.-]+/)?[\w.-]+)\"", content))
         names |= set(re.findall(r"^name = \"([\w.-]+)\"", content, re.M))
         names |= set(re.findall(r"^[\"' ]*/?((?:@[\w.-]+/)?[\w.-]+)@", content, re.M))
-        names |= set(re.findall(r"^\s*[\"']?([\w.-]+)[\"']?:", content, re.M))
+        names |= set(re.findall(r"^[ \t]*[\"']?([\w.-]+)[\"']?:", content, re.M))
         for name in sorted(names):
             normalized = normalize_name(name)
             if normalized in TYPOSQUATS:

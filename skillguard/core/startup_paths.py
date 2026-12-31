@@ -44,10 +44,10 @@ _STARTUP_COMMAND = re.compile(
     r"\bcrontab\s+(?:-u\s+\S+\s+)?(?:-(?=[\s\"')]|$)|(?!-)\S*[/.]\S|\x00)"
     r"|\bsystemctl\s+(?:--\S+\s+)*enable\b"
     r"|\blaunchctl\s+(?:load|bootstrap|enable)\b"
-    r"|\bschtasks(?:\.exe)?\s[^\n]*/create\b"
+    r"|\bschtasks(?:\.exe)?\s[^\n]{0,1000}/create\b"
     r"|\bupdate-rc\.d\s+\S+\s+(?:defaults|enable)\b"
-    r"|\breg(?:\.exe)?\s+add\s[^\n]*currentversion[\\/]+run"
-    r"|\bgit\s+config\s[^\n]*core\.hookspath\s+\S",
+    r"|\breg(?:\.exe)?\s+add\s[^\n]{0,1000}currentversion[\\/]+run"
+    r"|\bgit\s+config\s[^\n]{0,1000}core\.hookspath\s+\S",
     re.I,
 )
 
