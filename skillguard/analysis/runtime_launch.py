@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from skillguard.analysis.runtime_arguments import documented_arguments
 from skillguard.analysis.runtime_requirements import PythonProject, read_project
 from skillguard.core.repository_discovery import package_entry_points
 
@@ -37,6 +38,8 @@ class LaunchPlan:
     # Runs code of the project, so it gets no network access.
     build: list[list[str]] = field(default_factory=list)
     project: PythonProject | None = None
+    # Tried first; the tool is started without them when that fails.
+    arguments: list[str] = field(default_factory=list)
 
 
 def plan_launch(target: Path, root: Path) -> LaunchPlan:
@@ -66,7 +69,8 @@ def plan_launch(target: Path, root: Path) -> LaunchPlan:
 def _python_plan(entry: str, root: Path) -> LaunchPlan:
     project = read_project(root)
     command, shown = _script_command(project, root) or _module_command(entry, root)
-    return LaunchPlan("python", [python_command(), *command], shown, [_pip()] if project.requirements else [], project=project)
+    arguments = documented_arguments(root, {project.name, *project.scripts})
+    return LaunchPlan("python", [python_command(), *command], shown, [_pip()] if project.requirements else [], project=project, arguments=arguments)
 
 
 def _script_command(project: PythonProject, root: Path) -> tuple[list[str], str] | None:
@@ -80,7 +84,7 @@ def _script_command(project: PythonProject, root: Path) -> tuple[list[str], str]
             path = base / module.replace(".", "/")
             if path.with_suffix(".py").is_file() or (path / "__init__.py").is_file():
                 folder = f"{WORKSPACE}/{base.relative_to(root).as_posix()}"
-                code = f"import sys; sys.argv = [{name!r}]; sys.path.insert(0, {folder!r}); from {module} import {function.split('.')[0]}; sys.exit({function}())"
+                code = f"import sys; sys.argv[0] = {name!r}; sys.path.insert(0, {folder!r}); from {module} import {function.split('.')[0]}; sys.exit({function}())"
                 return ["-c", code], f"{name} ({module})"
     return None
 
@@ -163,8 +167,10 @@ def _wheel_plan(root: Path) -> LaunchPlan | None:
         raise LaunchError("The package has no command to start")
     name, module, function = script.groups()
     project = read_project(root)
-    code = f"import sys; sys.argv = [{name!r}]; from {module} import {function.split('.')[0]}; sys.exit({function}())"
-    return LaunchPlan("python", [python_command(), "-c", code], f"{name} ({module})", [_pip()] if project.requirements else [], project=project)
+    code = f"import sys; sys.argv[0] = {name!r}; from {module} import {function.split('.')[0]}; sys.exit({function}())"
+    distribution = metadata.name.partition("-")[0]
+    arguments = documented_arguments(root, {name, distribution, distribution.replace("_", "-")})
+    return LaunchPlan("python", [python_command(), "-c", code], f"{name} ({module})", [_pip()] if project.requirements else [], project=project, arguments=arguments)
 
 
 # ------------------------------------------------------------------------ Node.js
@@ -197,14 +203,16 @@ def _node_plan(root: Path) -> LaunchPlan | None:
     entries = package_entry_points({"main": data.get("bin")}) + package_entry_points(data)
     present = next((entry for entry in entries if (root / entry).is_file()), None)
     scripts = data.get("scripts") if isinstance(data.get("scripts"), dict) else {}
+    commands = data["bin"] if isinstance(data.get("bin"), dict) else {}
+    arguments = documented_arguments(root, {str(data.get("name") or ""), *map(str, commands)})
     has_dependencies = any(data.get(key) for key in ("dependencies", "devDependencies", "optionalDependencies"))
     if present:
         # Install scripts are skipped: they were judged statically, and the run
         # that follows is the one being observed.
         install = [_npm("install", "--omit=dev", "--ignore-scripts")] if has_dependencies else []
-        return LaunchPlan("node", [_node(), f"{WORKSPACE}/{present}"], present, install)
+        return LaunchPlan("node", [_node(), f"{WORKSPACE}/{present}"], present, install, arguments=arguments)
     if entries and "build" in scripts:
-        return LaunchPlan("node", [_node(), f"{WORKSPACE}/{entries[0]}"], entries[0], [_npm("install", "--ignore-scripts")], [_npm("run", "build")])
+        return LaunchPlan("node", [_node(), f"{WORKSPACE}/{entries[0]}"], entries[0], [_npm("install", "--ignore-scripts")], [_npm("run", "build")], arguments=arguments)
     plain = next((name for name in ("server.js", "index.js", "server.mjs", "index.mjs", "src/index.js") if (root / name).is_file()), None)
     if plain:
         return LaunchPlan("node", [_node(), f"{WORKSPACE}/{plain}"], plain, [_npm("install", "--omit=dev", "--ignore-scripts")] if has_dependencies else [])

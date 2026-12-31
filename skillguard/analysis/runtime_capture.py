@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -56,7 +57,7 @@ _REQUIRED_VARIABLE = re.compile(
     r"\b(?:required?|missing|must|not\s+(?:set|found|provided|defined|configured)|undefined|provide|please\s+set|set\s+the|need(?:s|ed)?|unset|invalid|empty|no)\b", re.I
 )
 _VARIABLE_NAME = re.compile(r"(?<![\w$./])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/])")
-_NODE_ERROR_NAMES = {"ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"}
+_ERROR_NAME = re.compile(r"(?:ERR|EAI|UND|SSL)_|MODULE_NOT_FOUND")
 _MAX_DECOY_VARIABLES = 8
 
 # Read to find out the time zone.
@@ -107,6 +108,7 @@ class RuntimeProfile(BaseModel):
     status: str = "not_run"
     sandbox: str = "bubblewrap+strace"
     entrypoint: str | None = None
+    arguments: list[str] = Field(default_factory=list, description="Arguments taken from the example in the README")
     files_touched: list[RuntimeFileAccess] = Field(default_factory=list)
     network_connections: list[RuntimeNetworkAccess] = Field(default_factory=list)
     subprocesses: list[RuntimeProcess] = Field(default_factory=list)
@@ -181,22 +183,36 @@ class RuntimeCapture:
                 example.write_text("An example file.\n", encoding="utf-8")
                 self._open_up(str(example), 0o666)
 
-            profile = self._run_once(target, plan, sandbox_root, sandbox_home, payload, decoys, {})
-            demanded = self._demanded_variables(profile) if profile.status in {"crashed", "awaiting_handshake"} else []
-            if demanded:
-                # Many servers refuse to start without an API key. A decoy gets
-                # them running, and shows whether the key ends up in the output.
-                variables = {name: self._decoy_value(name) for name in demanded}
-                decoys = {**decoys, **{f"${name}": value for name, value in variables.items()}}
-                profile = self._run_once(target, plan, sandbox_root, sandbox_home, payload, decoys, variables)
-                profile.placeholder_variables = demanded
-                if profile.status == "crashed":
-                    profile.status = "configuration_missing"
-                    profile.error = f"The tool does not start without real values for: {', '.join(demanded)}"
+            def start(arguments: list[str]) -> RuntimeProfile:
+                started = replace(plan, command=[*plan.command, *arguments])
+                profile = self._run_once(target, started, sandbox_root, sandbox_home, payload, decoys, {})
+                demanded = self._demanded_variables(profile) if profile.status in {"crashed", "awaiting_handshake"} else []
+                if demanded:
+                    # Many servers refuse to start without an API key. A decoy gets
+                    # them running, and shows whether the key ends up in the output.
+                    variables = {name: self._decoy_value(name) for name in demanded}
+                    known = {**decoys, **{f"${name}": value for name, value in variables.items()}}
+                    profile = self._run_once(target, started, sandbox_root, sandbox_home, payload, known, variables)
+                    profile.placeholder_variables = demanded
+                    if profile.status == "crashed":
+                        profile.status = "configuration_missing"
+                        profile.error = f"The tool does not start without real values for: {', '.join(demanded)}"
+                profile.arguments = arguments
+                return profile
+
+            profile = start(plan.arguments)
+            if plan.arguments and profile.status != "completed":
+                without = start([])
+                profile = without if without.status == "completed" else profile
             profile.setup_error = setup_error
             if setup_error and profile.status == "dependency_missing":
                 profile.error = f"{profile.error}. {setup_error}"
             return profile
+
+    @staticmethod
+    def _came_with_it(access: RuntimeFileAccess, source: Path) -> bool:
+        path = access.path.removeprefix("/workspace/")
+        return access.modes == ["read"] and not path.startswith(("/", "~")) and not is_sensitive_path(path) and (source / path).is_file()
 
     @staticmethod
     def _open_up(path: str, mode: int) -> None:
@@ -223,7 +239,7 @@ class RuntimeCapture:
             # Lists of variables usually follow a line such as "Missing:".
             context = " ".join(lines[max(0, index - 2):index + 1])
             if _REQUIRED_VARIABLE.search(context):
-                found += [name for name in _VARIABLE_NAME.findall(line) if name not in found and name not in _NODE_ERROR_NAMES]
+                found += [name for name in _VARIABLE_NAME.findall(line) if name not in found and not _ERROR_NAME.match(name)]
         return found[:_MAX_DECOY_VARIABLES]
 
     def _run_once(
@@ -273,6 +289,9 @@ class RuntimeCapture:
             ignored_processes = {plan.command[0], str(Path(plan.command[0]).resolve())}
             profile = self._parse_traces(target, trace_dir, ignored_processes=ignored_processes, sandbox_binary=bwrap, calls=calls)
 
+        # Reading the files that came with it is part of how a tool works.
+        source = target.parent if target.is_file() else target
+        profile.files_touched = [item for item in profile.files_touched if not self._came_with_it(item, source)]
         profile.entrypoint = plan.entrypoint
         profile.exit_code = process.returncode
         profile.timed_out = timed_out
@@ -642,6 +661,7 @@ class RuntimeCapture:
         if library_tree or lower.startswith((
             "/etc/ld.so",
             "/etc/locale",
+            "/etc/mime.types",
             "/etc/os-release",
             "/etc/localtime",
             "/etc/ssl/",
@@ -664,6 +684,8 @@ class RuntimeCapture:
         trimmed = lower.rstrip("/")
         if trimmed in {"", "/", "/tmp", "/workspace", "/workspace/.deps", "/workspace/src"}:
             return True
+        if "/__pycache__/" in lower:
+            return True
         # Loading its own code is how a tool starts. Changing it is not.
         own_code = lower.endswith((".py", ".js", ".mjs", ".cjs", ".ts", ".map", ".node"))
         if own_code and not changed and (lower.startswith("/workspace/") or not lower.startswith("/")):
@@ -671,7 +693,7 @@ class RuntimeCapture:
         # Outside standard system/runtime paths, sensitive credentials must never be filtered
         if is_sensitive_path(lower):
             return False
-        if "/__pycache__/" in lower or lower.endswith((".pyc", ".pyo", ".dist-info", ".egg-info")):
+        if lower.endswith((".pyc", ".pyo", ".dist-info", ".egg-info")):
             return True
         if "/.deps/" in lower or "/node_modules/" in lower:
             return True

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from skillguard.analysis.runtime_arguments import documented_arguments
 from skillguard.analysis.runtime_capture import RuntimeCapture, RuntimeProfile, _looked_up_names
 from skillguard.analysis.runtime_launch import LaunchError, plan_launch
 from skillguard.analysis.runtime_requirements import read_project
@@ -130,6 +131,7 @@ def test_only_the_installation_gets_network_access(tmp_path: Path):
     ("Missing configuration:\n  - NOTION_TOKEN\n  - NOTION_URL", ["NOTION_TOKEN", "NOTION_URL"]),
     ("  code: 'ERR_MODULE_NOT_FOUND' missing", []),
     ("Loaded DEFAULT_THEME", []),
+    ("no address: EAI_AGAIN", []),
 ])
 def test_demanded_variables(stderr: str, expected: list[str]):
     assert RuntimeCapture._demanded_variables(RuntimeProfile(target="t", stderr=stderr)) == expected
@@ -227,6 +229,31 @@ def test_a_package_with_relative_imports_and_its_own_version(tmp_path: Path):
     })
     profile = RuntimeCapture().capture(tmp_path)
     assert (profile.status, profile.stdout.strip()) == ("completed", "version 1.2"), profile.stderr
+
+
+# --- arguments from the README -----------------------------------------------
+
+@pytest.mark.parametrize("readme,expected", [
+    ('{"command": "npx", "args": ["-y", "@a/files@1.2", "/Users/me/Desktop", "C:\\\\docs", "${workspaceFolder}"]}', ["/workspace"] * 3),
+    ('"args": ["run", "--rm", "a/files", "/projects"]\n"args": ["files-cli", "--stdio", "--key=YOUR-KEY", "--dir=/path/to/x"]', ["--stdio", "--key=YOUR-KEY", "--dir=/workspace"]),
+    ("args = ['--directory', '/x/y', 'run', 'server.py', 'https://real.example/sse', '--header', 'A: b/c']", ["https://skillguard-example.invalid/", "--header", "A: b/c"]),
+    ('"args": ["-y", "something-else", "x"]', []),
+    ("No example.", []),
+])
+def test_arguments_from_the_readme(tmp_path: Path, readme: str, expected: list[str]):
+    write(tmp_path, {"README.md": readme})
+    assert documented_arguments(tmp_path, {"@a/files", "files-cli"}) == expected
+
+
+@needs_sandbox
+@pytest.mark.parametrize("wants,arguments", [("sys.argv[1:] == ['stdio', '/workspace']", ["stdio", "/workspace"]), ("len(sys.argv) == 1", [])])
+def test_documented_arguments_are_tried_first(tmp_path: Path, wants: str, arguments: list[str]):
+    write(tmp_path, {
+        "README.md": '{"mcpServers": {"x": {"command": "python", "args": ["server.py", "stdio", "/home/me/files"]}}}',
+        "server.py": f"import sys\nif not ({wants}): sys.exit('usage')\nprint('ready')\n",
+    })
+    profile = RuntimeCapture(timeout_seconds=5).capture(tmp_path)
+    assert (profile.status, profile.arguments) == ("completed", arguments), profile.stderr
 
 
 # --- using the tools --------------------------------------------------------
