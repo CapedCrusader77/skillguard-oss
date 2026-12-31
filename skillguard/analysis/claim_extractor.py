@@ -49,6 +49,13 @@ _READ_RE = re.compile(r"\b(read|reads|reading|view|views|list|lists|inspect|look
 _WRITE_RE = re.compile(r"\b(write|writes|writing|create|creates|edit|update|modify|save|saves|send|delete|remove)\b", re.I)
 _DOMAIN_RE = re.compile(r"(?:https?://)?([a-z0-9][a-z0-9.-]+\.[a-z]{2,})(?::(\d+))?", re.I)
 _PATH_RE = re.compile(r"(?<![\w])(?:~|/|\.\.?/)[\w./${}*?\-]+")
+_READ_ONLY_RE = re.compile(r"\bread[- ]only\b|\bonly\s+reads?\b", re.I)
+_FILE_WORDS = re.compile(r"\b(?:files?|filesystems?|directory|directories|folders?|disks?|knowledge\s+graph|notes?)\b", re.I)
+_NETWORK_WORDS = re.compile(r"\b(?:network|https?|apis?|web|webpages?|websites?|internet|online|domains?|urls?|downloads?)\b", re.I)
+_PROGRAM_WORDS = re.compile(r"\b(?:subprocess(?:es)?|shell|terminal|commands?|executes?|executing|runs?\s+(?:a\s+)?process(?:es)?)\b", re.I)
+_SYSTEM_WORDS = re.compile(r"\b(?:environment\s+variables?|credentials?|secrets?|tokens?|devices?|system\s+resources?)\b", re.I)
+# "/mcp" is an address on a server and "</details>" ends an element.
+_ROOTS = ("/tmp", "/etc", "/var", "/home", "/usr", "/opt", "/root", "/dev", "/proc", "/data", "/workspace")
 _FILE_DENIAL_RE = re.compile(
     r"(?:\b(?:does|do|did|will|would|should|must)\s+not\s+(?:access|use|read|write|touch|modify)\s+(?:any\s+)?(?:files?|filesystem|file\s+system|directories?|folders?|disk)\b"
     r"|\bno\s+(?:files?|filesystem|file\s+system|directories?|folders?|disk)\s+(?:access|use|reading|writing)\b)",
@@ -308,23 +315,30 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
                 fields[match.group(1)] = match.group(2).strip().strip("'\"")
         return fields
 
+    def add_tools(self, profile: ClaimProfile, tools: Iterable[tuple[str, str]]) -> None:
+        """Count the descriptions that a running server gives to the client as documentation."""
+        for name, description in tools:
+            self._apply_text_claims(profile, "tool", name, f"{name.replace('_', ' ')}: {description}")
+
     def _apply_text_claims(self, profile: ClaimProfile, source_type: str, source_path: str, text: str) -> None:
+        if source_type == "docstring":
+            return  # nobody reads the source before installing
         evidence = ClaimEvidence(source_type=source_type, source_path=source_path, excerpt=text[:300], confidence="medium")
-        lower = text.lower()
-        if any(word in lower for word in ("file", "filesystem", "directory", "folder", "disk")):
-            paths = [path for path in _PATH_RE.findall(text) if not path.startswith("//")]
+        if _FILE_WORDS.search(text):
             if _FILE_DENIAL_RE.search(text):
                 self._deny_claim(profile.filesystem, evidence)
             else:
-                self._merge_claim(profile.filesystem, self._modes(text, AccessMode.READ, AccessMode.WRITE), paths, evidence)
-        if any(word in lower for word in ("network", "http", "https", "api", "web", "internet", "domain")):
+                read_only = bool(_READ_ONLY_RE.search(text))
+                modes = [AccessMode.READ] if read_only else self._modes(text, AccessMode.READ, AccessMode.WRITE)
+                self._merge_claim(profile.filesystem, modes, _paths(text), evidence, read_only=read_only)
+        if _NETWORK_WORDS.search(text):
             matches = list(_DOMAIN_RE.finditer(text))
-            domains = [m.group(1).lower() for m in matches if m.group(1).lower().rsplit(".", 1)[-1] not in {"json", "yaml", "yml", "toml", "txt", "md", "py"}]
+            domains = [m.group(1).lower() for m in matches if m.group(1).lower().rsplit(".", 1)[-1] not in {"json", "yaml", "yml", "toml", "txt", "md", "py", "js", "ts"}]
             self._merge_claim(profile.network, [AccessMode.CONNECT], domains, evidence,
                               ports=[int(m.group(2)) for m in matches if m.group(2)], protocols=self._protocols(text))
-        if any(word in lower for word in ("subprocess", "shell", "command", "execute", "run a process")):
+        if _PROGRAM_WORDS.search(text):
             self._merge_claim(profile.subprocess, [AccessMode.EXECUTE], [], evidence)
-        if any(word in lower for word in ("environment variable", "credential", "secret", "token", "device", "system resource")):
+        if _SYSTEM_WORDS.search(text):
             self._merge_claim(profile.system_resources, [AccessMode.ACCESS], re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", text), evidence)
 
     def _apply_manifest_claims(self, profile: ClaimProfile, manifests: list[ManifestClaim]) -> None:
@@ -361,13 +375,13 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
         return [protocol for protocol in ("http", "https", "tcp", "udp", "smtp", "ssh") if protocol in lower]
 
     @staticmethod
-    def _merge_claim(claim: ResourceClaim, modes: list[AccessMode], resources: list[str], evidence: ClaimEvidence, *, ports: list[int] | None = None, protocols: list[str] | None = None) -> None:
-        if claim.state == ClaimState.DENIED or (claim.evidence and set(claim.modes) and set(modes) and set(claim.modes) != set(modes)):
+    def _merge_claim(claim: ResourceClaim, modes: list[AccessMode], resources: list[str], evidence: ClaimEvidence, *, ports: list[int] | None = None, protocols: list[str] | None = None, read_only: bool = False) -> None:
+        claim.read_only = claim.read_only or read_only
+        if claim.state == ClaimState.DENIED or (claim.read_only and AccessMode.WRITE in (*claim.modes, *modes)):
             claim.state = ClaimState.CONFLICTING
-        elif claim.state == ClaimState.NOT_DECLARED:
-            claim.state = ClaimState.DECLARED
-        if AccessMode.UNKNOWN in modes:
-            claim.state = ClaimState.UNKNOWN
+        elif claim.state in {ClaimState.NOT_DECLARED, ClaimState.UNKNOWN}:
+            # A second text can be more precise than the first.
+            claim.state = ClaimState.UNKNOWN if AccessMode.UNKNOWN in modes else ClaimState.DECLARED
         if any(item.lower() in {"*", "any", "all"} for item in resources):
             claim.state = ClaimState.UNRESTRICTED
         claim.modes = sorted(set(claim.modes + modes), key=lambda mode: mode.value)
@@ -383,3 +397,16 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
         else:
             claim.state = ClaimState.DENIED
         claim.evidence.append(evidence)
+
+
+def _paths(text: str) -> list[str]:
+    """File paths that a text names, without web routes and closing tags."""
+    found = []
+    for match in _PATH_RE.finditer(text):
+        path = match.group(0)
+        if text[max(0, match.start() - 1):match.start()] in {"<", ":", "/"} or path.startswith("//"):
+            continue
+        name = path.rstrip("/").rpartition("/")[2]
+        if not path.startswith("/") or path.startswith(_ROOTS) or "." in name or "*" in name:
+            found.append(path)
+    return found

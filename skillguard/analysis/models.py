@@ -87,6 +87,7 @@ class ResourceClaim(BaseModel):
     ports: list[int] = Field(default_factory=list)
     protocols: list[str] = Field(default_factory=list)
     evidence: list[ClaimEvidence] = Field(default_factory=list)
+    read_only: bool = Field(False, description="The documentation promises that nothing is changed")
 
 
 class FunctionClaim(BaseModel):

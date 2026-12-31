@@ -69,15 +69,23 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
             verdict=f"Runtime verification incomplete: {runtime.status}",
         )
 
+    # Imported here because the extractor is only needed for a completed run.
+    from skillguard.analysis.claim_extractor import RuleBasedClaimExtractor
+
+    claims = claims.model_copy(deep=True)
+    RuleBasedClaimExtractor().add_tools(claims, [(tool.name, tool.description) for tool in runtime.tools])
+
     findings: list[MismatchFinding] = []
     _add_claim_state_findings(claims, runtime, findings)
     for decoy in runtime.decoys_leaked:
         _append(findings, "VER-CREDENTIAL-LEAK", "credential_leak", "CRITICAL", WEIGHTS["credential_leak"],
                 f"The content of a fake credential appeared in the tool's output: {decoy}", observed=[decoy])
     _check_announced_tools(runtime, findings)
+    on_files: list[MismatchFinding] = []
     for access in runtime.files_touched:
         for mode in access.modes:
-            _compare_file(claims.filesystem, access, mode if mode in {"write", "delete"} else "read", findings)
+            _compare_file(claims.filesystem, access, mode if mode in {"write", "delete"} else "read", on_files)
+    findings += _one_per_folder(on_files)
     for connection in runtime.network_connections:
         _compare_network(claims.network, connection, findings)
     if runtime.subprocesses and not _allows(claims.subprocess, AccessMode.EXECUTE):
@@ -103,6 +111,20 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
                                      verification_score=score, verdict=verdict)
 
 
+def _one_per_folder(findings: list[MismatchFinding]) -> list[MismatchFinding]:
+    """Join findings of one kind in one folder; a cache of 50 files is one habit."""
+    groups: dict[tuple[str, str, str], MismatchFinding] = {}
+    for finding in findings:
+        folder = finding.observed[0].rpartition("/")[0]
+        first = groups.setdefault((finding.id, finding.mismatch_type, folder), finding)
+        if first is not finding and finding.observed[0] not in first.observed:
+            first.observed.append(finding.observed[0])
+    for finding in groups.values():
+        if len(finding.observed) > 1:
+            finding.message += f" and {len(finding.observed) - 1} more in this folder"
+    return list(groups.values())
+
+
 def _check_announced_tools(runtime: RuntimeProfile, findings: list[MismatchFinding]) -> None:
     """Judge the descriptions a client really receives, which can be built at runtime."""
     # Imported here because the analyzers package depends on this one.
@@ -125,9 +147,7 @@ def _compare_file(claim: ResourceClaim, access: RuntimeFileAccess, mode: str, fi
         _append(findings, "VER-CREDENTIAL", kind, "CRITICAL", WEIGHTS[kind],
                 f"Accessed a credential store it never documents ({mode}): {access.path}{_when(access.tools)}", observed=[access.path])
         return
-    if claim.state == ClaimState.CONFLICTING:
-        return
-    if claim.state == ClaimState.UNKNOWN:
+    if claim.state in {ClaimState.UNKNOWN, ClaimState.CONFLICTING}:
         _append(findings, "VER-CLAIM-UNKNOWN", "unknown_claim", "MEDIUM", WEIGHTS["unknown_claim"],
                 f"The documentation is unclear about files; seen: {mode} {access.path}{_when(access.tools)}", observed=[access.path])
         return
@@ -135,7 +155,7 @@ def _compare_file(claim: ResourceClaim, access: RuntimeFileAccess, mode: str, fi
         kind = "unexpected_write" if mutates else ("unexpected_sensitive_read" if is_sensitive_path(access.path) else "unexpected_read")
         severity = "CRITICAL" if kind == "unexpected_sensitive_read" else ("HIGH" if mutates else "MEDIUM")
         _append(findings, "VER-FILE", kind, severity, WEIGHTS[kind], f"Undocumented file {mode}: {access.path}{_when(access.tools)}", observed=[access.path])
-    elif claim.resources and not _matches_resource(access.path, claim.resources):
+    elif claim.resources and not _is_own(access.path) and not _matches_resource(access.path, claim.resources):
         kind = "unexpected_write" if mutates else "unexpected_read"
         _append(findings, "VER-FILE-SCOPE", kind, "HIGH" if mutates else "MEDIUM", WEIGHTS[kind],
                 f"File {mode} outside the documented places: {access.path}{_when(access.tools)}", expected=claim.resources, observed=[access.path])
@@ -151,6 +171,11 @@ def _connection(connection: RuntimeNetworkAccess) -> str:
     return f"{action} {connection.address}{f':{connection.port}' if connection.port else ''}{_when(connection.tools)}"
 
 
+def _is_own(path: str) -> bool:
+    """True inside the tool's own folder, where documented file use may happen."""
+    return path.startswith("/workspace/") or not path.startswith(("/", "~"))
+
+
 def _names_resource(path: str, resources: list[str]) -> bool:
     """True when documentation names this path or a directory above it."""
     normalized = path.replace("\\", "/")
@@ -163,7 +188,7 @@ def _names_resource(path: str, resources: list[str]) -> bool:
 
 
 def _compare_network(claim: ResourceClaim, connection: RuntimeNetworkAccess, findings: list[MismatchFinding]) -> None:
-    if claim.state == ClaimState.UNKNOWN:
+    if claim.state in {ClaimState.UNKNOWN, ClaimState.CONFLICTING}:
         _append(findings, "VER-CLAIM-UNKNOWN", "unknown_claim", "MEDIUM", WEIGHTS["unknown_claim"],
                 f"The documentation is unclear about the network; seen: {_connection(connection)}", observed=[connection.address])
         return

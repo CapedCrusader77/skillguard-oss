@@ -406,18 +406,25 @@ class RuntimeCapture:
                 notes.append(f"Not installed, because only packages from PyPI are: {', '.join(plan.project.skipped[:5])}")
 
         deadline = time.monotonic() + INSTALL_TIMEOUT_SECONDS
+
+        def run(step: list[str], network: bool) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                cls._sandbox_network_command(bwrap, sandbox_root, step) if network else cls._sandbox_command(bwrap, sandbox_root, step),
+                cwd=str(sandbox_root),
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=max(1.0, deadline - time.monotonic()),
+                env=cls._sandbox_environment(step, network=network),
+            )
+
         for step, network in [*((step, True) for step in plan.install), *((step, False) for step in plan.build)]:
             action = "Dependency installation" if network else "The build"
             try:
-                result = subprocess.run(
-                    cls._sandbox_network_command(bwrap, sandbox_root, step) if network else cls._sandbox_command(bwrap, sandbox_root, step),
-                    cwd=str(sandbox_root),
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=max(1.0, deadline - time.monotonic()),
-                    env=cls._sandbox_environment(step, network=network),
-                )
+                result = run(step, network)
+                if result.returncode != 0 and network and plan.kind == "node":
+                    # npm stumbles over the peer dependencies of some projects.
+                    result = run([*step, "--legacy-peer-deps"], network)
             except subprocess.TimeoutExpired:
                 return f"{action} exceeded {INSTALL_TIMEOUT_SECONDS}s"
             except OSError as exc:
@@ -620,7 +627,7 @@ class RuntimeCapture:
         return lower.startswith(("/etc/passwd", "/etc/shadow", "/root/", "/home/")) or lower.endswith("/docker.sock")
 
     @classmethod
-    def _is_runtime_internal(cls, path: str) -> bool:
+    def _is_runtime_internal(cls, path: str, *, changed: bool = False) -> bool:
         lower = path.lower().replace("\\", "/")
         # Bubblewrap internal pivot root and proc namespace setup
         if lower.startswith(("/newroot", "self/", "proc/")) or lower in {"self", "setgroups", "uid_map", "gid_map", "ns", "status", "cmdline"}:
@@ -635,6 +642,7 @@ class RuntimeCapture:
         if library_tree or lower.startswith((
             "/etc/ld.so",
             "/etc/locale",
+            "/etc/os-release",
             "/etc/localtime",
             "/etc/ssl/",
             "/etc/ca-certificates/",
@@ -656,6 +664,10 @@ class RuntimeCapture:
         trimmed = lower.rstrip("/")
         if trimmed in {"", "/", "/tmp", "/workspace", "/workspace/.deps", "/workspace/src"}:
             return True
+        # Loading its own code is how a tool starts. Changing it is not.
+        own_code = lower.endswith((".py", ".js", ".mjs", ".cjs", ".ts", ".map", ".node"))
+        if own_code and not changed and (lower.startswith("/workspace/") or not lower.startswith("/")):
+            return True
         # Outside standard system/runtime paths, sensitive credentials must never be filtered
         if is_sensitive_path(lower):
             return False
@@ -664,7 +676,7 @@ class RuntimeCapture:
         if "/.deps/" in lower or "/node_modules/" in lower:
             return True
         # Reading code source files (.py) and project packaging manifests during startup
-        return lower.endswith((".py", ".js", ".mjs", ".cjs", ".js.map", ".node", "package.json", ".whl", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "requirements.txt", "pipfile", "poetry.lock"))
+        return not changed and lower.endswith((".py", ".js", ".mjs", ".cjs", ".js.map", ".node", "package.json", ".whl", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "requirements.txt", "pipfile", "poetry.lock"))
 
     @staticmethod
     def _display_path(path: str) -> str:
@@ -686,7 +698,7 @@ class RuntimeCapture:
     @classmethod
     def _record_file(cls, path: str, mode: str, files: dict[str, set[str]]) -> None:
         display = cls._display_path(path)
-        if display.startswith("~") or not cls._is_runtime_internal(display):
+        if display.startswith("~") or not cls._is_runtime_internal(display, changed=mode != "read"):
             files.setdefault(display, set()).add(mode)
 
     @classmethod
@@ -697,7 +709,10 @@ class RuntimeCapture:
             if "O_DIRECTORY" in tail:
                 return
             writes = syscall == "creat" or any(flag in tail for flag in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"))
-            cls._record_file(path, "write" if writes else "read", files)
+            # Looking for a file that is not there says something only when the
+            # file would hold credentials.
+            if writes or "= -1 ENOENT" not in tail or is_credential_store(path):
+                cls._record_file(path, "write" if writes else "read", files)
             return
         match = cls._DELETE_RE.search(line)
         # A failed unlink of a file that never existed changed nothing.
