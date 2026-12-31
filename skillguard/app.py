@@ -19,6 +19,7 @@ from skillguard.analysis import (
     ProjectProfiler, ProjectType, Capability, BehaviorProfile,
     RuntimeCapture, verify_runtime as compare_runtime_claims
 )
+from skillguard.core.verdict import portfolio_verdict, repository_verdict
 from skillguard.models.finding import Finding
 from skillguard.models.report import (
     Report, PermissionLevel, PermissionFootprint, ExecutiveSummary,
@@ -140,7 +141,7 @@ def aggregate_findings(findings: List[Finding]) -> List[Finding]:
     return aggregated
 
 from skillguard.core.github_scanner import (
-    is_github_url, clone_repository, cleanup_repository, get_repository_name,
+    is_github_url, clone_repository, cleanup_repository, get_repository_name, parse_github_url,
     GitHubScannerError
 )
 import tempfile
@@ -209,7 +210,7 @@ def scan(
     github_repo_name = None
     if is_github:
         try:
-            github_repo_name = get_repository_name(path)
+            github_repo_name = parse_github_url(path).name
         except Exception as e:
             console.print(f"[bold red]GitHub Scan Error:[/] {e}")
             raise typer.Exit(code=1)
@@ -218,10 +219,10 @@ def scan(
     try:
         if is_github:
             try:
-                temp_dir_obj = tempfile.TemporaryDirectory(prefix="skillguard_git_")
+                temp_dir_obj = tempfile.TemporaryDirectory(prefix="sg_clone_")
                 scan_path = Path(temp_dir_obj.name)
                 console.print(f"[bold blue]Cloning GitHub repository [cyan]{path}[/cyan] into temporary directory...[/bold blue]")
-                clone_repository(path, str(scan_path))
+                scan_path = clone_repository(path, temp_dir_obj.name)
             except GitHubScannerError as e:
                 console.print(f"[bold red]GitHub Scan Error:[/] {e}")
                 raise typer.Exit(code=1)
@@ -472,32 +473,21 @@ def _run_scan(
                 except Exception as e:
                     console.print(f"[dim red]Runtime verification error on {repo_name}: {e}[/]")
 
-            # Verdict Logic:
-            # Trust >= 85 and Risk LOW => SAFE
-            # Trust 60-84 => REVIEW RECOMMENDED
-            # Trust < 60 => HIGH RISK
-            # Trust < 40 => DANGEROUS
             t_val = repo_trust_report.overall_score
             if repo_eval is not None:
                 t_val = min(t_val, repo_eval.trust_score)
             if repo_runtime_verification is not None and repo_runtime_verification.verification_score is not None:
                 t_val = min(t_val, repo_runtime_verification.verification_score)
 
-            has_repo_critical = any(f.severity.upper() == "CRITICAL" for f in repo_security_findings)
-            has_repo_high = any(f.severity.upper() == "HIGH" for f in repo_security_findings)
-
-            if ai and repo_eval and repo_eval.ai_verdict:
-                repo_verdict = repo_eval.ai_verdict
-            elif t_val < 40 or has_repo_critical:
-                repo_verdict = "DANGEROUS"
-            elif t_val < 60:
-                repo_verdict = "HIGH RISK"
-            elif verify_runtime and (repo_runtime_verification is None or not repo_runtime_verification.verification_available):
-                repo_verdict = "REVIEW RECOMMENDED"
-            elif t_val >= 85 and repo_risk_level == RiskLevel.LOW and not has_repo_high:
-                repo_verdict = "SAFE"
-            else:
-                repo_verdict = "REVIEW RECOMMENDED"
+            repo_verdict = repository_verdict(
+                t_val,
+                repo_risk_level,
+                repo_security_findings,
+                ai_verdict=repo_eval.ai_verdict if ai and repo_eval else None,
+                verification_incomplete=verify_runtime and (
+                    repo_runtime_verification is None or not repo_runtime_verification.verification_available
+                ),
+            )
 
             repo_report = RepositoryReport(
                 name=repo_name,
@@ -528,22 +518,7 @@ def _run_scan(
         overall_risk_score = 0
     overall_risk_lvl = get_risk_level(overall_risk_score)
 
-    # Portfolio Verdict Logic
-    # Remove global DANGEROUS verdicts unless the overall portfolio is actually dangerous:
-    # Portfolio is DANGEROUS if any repo is DANGEROUS or overall trust < 40.
-    has_critical_anywhere = any(any(f.severity.upper() == "CRITICAL" for f in r.findings) for r in repositories_reports)
-    if any(r.verdict == "DANGEROUS" for r in repositories_reports) or overall_trust < 40 or has_critical_anywhere:
-        overall_verdict = "DANGEROUS"
-        overall_message = "The portfolio contains dangerous repositories with severe security exploits."
-    elif any(r.verdict == "HIGH RISK" for r in repositories_reports) or overall_trust < 60:
-        overall_verdict = "HIGH RISK"
-        overall_message = "One or more repositories contain high risk findings."
-    elif any(r.verdict == "REVIEW RECOMMENDED" for r in repositories_reports) or overall_trust < 85:
-        overall_verdict = "REVIEW RECOMMENDED"
-        overall_message = "Review recommended: Repositories exhibit unexpected capabilities or moderate risk."
-    else:
-        overall_verdict = "SAFE"
-        overall_message = "All repositories are safe and conform to expected behavior profiles."
+    overall_verdict, overall_message = portfolio_verdict((r.verdict for r in repositories_reports), overall_trust)
 
     portfolio_summary = PortfolioSummary(
         total_repositories=total_repos,
@@ -945,11 +920,11 @@ def benchmark(
 
         temp_dir_obj = None
         try:
-            temp_dir_obj = tempfile.TemporaryDirectory(prefix="skillguard_bench_")
+            temp_dir_obj = tempfile.TemporaryDirectory(prefix="sg_bench_")
             scan_path = Path(temp_dir_obj.name)
             
             console.print(f"  Cloning to temporary directory...")
-            clone_repository(url, str(scan_path))
+            scan_path = clone_repository(url, temp_dir_obj.name)
             
             # Run scan targets discovery
             files, lang_stats, _ = get_scan_targets(scan_path)
@@ -1073,19 +1048,8 @@ def benchmark(
 
             repo_security_findings = [f for f in repo_findings if f.severity.upper() in {"HIGH", "CRITICAL"}]
 
-            # Verdict Logic
             t_val = repo_trust_report.overall_score
-            has_repo_critical = any(f.severity.upper() == "CRITICAL" for f in repo_security_findings)
-            has_repo_high = any(f.severity.upper() == "HIGH" for f in repo_security_findings)
-
-            if t_val < 40 or has_repo_critical:
-                repo_verdict = "DANGEROUS"
-            elif t_val < 60:
-                repo_verdict = "HIGH RISK"
-            elif t_val >= 85 and repo_risk_level == RiskLevel.LOW and not has_repo_high:
-                repo_verdict = "SAFE"
-            else:
-                repo_verdict = "REVIEW RECOMMENDED"
+            repo_verdict = repository_verdict(t_val, repo_risk_level, repo_security_findings)
 
             repo_report = RepositoryReport(
                 name=repo_name,

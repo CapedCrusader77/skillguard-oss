@@ -2,8 +2,7 @@ import json
 import os
 import urllib.request
 import urllib.error
-from skillguard.analysis.llm_providers.base_provider import BaseProvider
-from skillguard.analysis.llm_providers.gemini_provider import clean_json_response
+from skillguard.analysis.llm_providers.base_provider import BaseProvider, parse_assessment
 
 class OllamaProvider(BaseProvider):
     def analyze(self, claimed_purpose: str, observed_capabilities: dict) -> dict:
@@ -32,8 +31,7 @@ class OllamaProvider(BaseProvider):
             with urllib.request.urlopen(req, timeout=30) as response:
                 resp_data = json.loads(response.read().decode("utf-8"))
                 text = resp_data["response"]
-                cleaned = clean_json_response(text)
-                return json.loads(cleaned)
+                return parse_assessment(text)
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8") if e.fp else ""
             raise RuntimeError(f"Ollama API call failed with status {e.code}: {error_body}")

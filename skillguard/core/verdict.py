@@ -1,0 +1,79 @@
+"""Single source of truth for repository and portfolio verdicts."""
+
+from __future__ import annotations
+
+from typing import Iterable
+
+from skillguard.models.finding import Finding
+from skillguard.models.risk import RiskLevel
+
+SAFE = "SAFE"
+REVIEW = "REVIEW RECOMMENDED"
+HIGH_RISK = "HIGH RISK"
+DANGEROUS = "DANGEROUS"
+
+# Ordered from most to least trustworthy.
+VERDICTS = (SAFE, REVIEW, HIGH_RISK, DANGEROUS)
+
+_AI_VERDICTS = {
+    "SAFE": SAFE,
+    "REVIEW REQUIRED": REVIEW,
+    "REVIEW RECOMMENDED": REVIEW,
+    "HIGH RISK": HIGH_RISK,
+    "DANGEROUS": DANGEROUS,
+}
+
+PORTFOLIO_MESSAGES = {
+    DANGEROUS: "The portfolio contains dangerous repositories with severe security exploits.",
+    HIGH_RISK: "One or more repositories contain high risk findings.",
+    REVIEW: "Review recommended: Repositories exhibit unexpected capabilities or moderate risk.",
+    SAFE: "All repositories are safe and conform to expected behavior profiles.",
+}
+
+
+def worst(verdicts: Iterable[str]) -> str:
+    """The least trustworthy verdict; unknown values count as needing review."""
+    ranked = [verdict if verdict in VERDICTS else REVIEW for verdict in verdicts]
+    return max(ranked, key=VERDICTS.index, default=SAFE)
+
+
+def repository_verdict(
+    trust: int,
+    risk: RiskLevel,
+    findings: Iterable[Finding],
+    *,
+    ai_verdict: str | None = None,
+    verification_incomplete: bool = False,
+) -> str:
+    """Decide the verdict for one repository.
+
+    An AI opinion can only make the outcome stricter. The model reads text
+    written by the author of the scanned project, so letting it relax a static
+    finding would let that author talk the scanner out of its result.
+    """
+    severities = {finding.severity.upper() for finding in findings}
+    if trust < 40 or "CRITICAL" in severities:
+        verdict = DANGEROUS
+    elif trust < 60:
+        verdict = HIGH_RISK
+    elif verification_incomplete:
+        verdict = REVIEW
+    elif trust >= 85 and risk == RiskLevel.LOW and "HIGH" not in severities:
+        verdict = SAFE
+    else:
+        verdict = REVIEW
+    if ai_verdict:
+        verdict = worst([verdict, _AI_VERDICTS.get(ai_verdict.strip().upper(), REVIEW)])
+    return verdict
+
+
+def portfolio_verdict(repository_verdicts: Iterable[str], overall_trust: int) -> tuple[str, str]:
+    """Combine repository verdicts into the portfolio verdict and message."""
+    verdict = worst(repository_verdicts)
+    if overall_trust < 40:
+        verdict = DANGEROUS
+    elif overall_trust < 60:
+        verdict = worst([verdict, HIGH_RISK])
+    elif overall_trust < 85:
+        verdict = worst([verdict, REVIEW])
+    return verdict, PORTFOLIO_MESSAGES[verdict]

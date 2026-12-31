@@ -14,13 +14,14 @@ class ProjectContext(str, Enum):
 
 class ContextAnalyzer:
     def analyze_context(self, repo_path: Path) -> ProjectContext:
-        # 1. Check directory path name for self-scan awareness
-        path_str = str(repo_path.resolve()).lower()
-        if "skillguard" in path_str:
+        # 1. Self-scan awareness. Only the project's own directory name counts:
+        # matching anywhere in the path also matched unrelated projects that
+        # merely live below a directory called "skillguard".
+        root_dir = repo_path.parent if repo_path.is_file() else repo_path
+        if "skillguard" in root_dir.resolve().name.lower():
             return ProjectContext.SECURITY_SCANNER
 
         # 2. Extract description content to classify context
-        root_dir = repo_path.parent if repo_path.is_file() else repo_path
         combined_text = ""
 
         # Try README

@@ -1,18 +1,13 @@
 import json
 import os
-import urllib.request
 import urllib.error
-from skillguard.analysis.llm_providers.base_provider import BaseProvider
+import urllib.parse
+import urllib.request
+from skillguard.analysis.llm_providers.base_provider import BaseProvider, parse_assessment
 
-def clean_json_response(text: str) -> str:
-    text = text.strip()
-    if text.startswith("```json"):
-        text = text[7:]
-    elif text.startswith("```"):
-        text = text[3:]
-    if text.endswith("```"):
-        text = text[:-3]
-    return text.strip()
+# An alias, because pinned Gemini versions are shut down after about a year.
+DEFAULT_MODEL = "gemini-flash-latest"
+
 
 class GeminiProvider(BaseProvider):
     def analyze(self, claimed_purpose: str, observed_capabilities: dict) -> dict:
@@ -21,7 +16,8 @@ class GeminiProvider(BaseProvider):
             raise ValueError("GEMINI_API_KEY environment variable is not set.")
             
         prompt = self.make_prompt(claimed_purpose, observed_capabilities)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+        model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
         
         payload = {
             "contents": [{
@@ -36,7 +32,8 @@ class GeminiProvider(BaseProvider):
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": "application/json"},
+            # A header keeps the key out of URLs, which end up in proxy logs.
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST"
         )
         
@@ -44,8 +41,7 @@ class GeminiProvider(BaseProvider):
             with urllib.request.urlopen(req, timeout=30) as response:
                 resp_data = json.loads(response.read().decode("utf-8"))
                 text = resp_data["candidates"][0]["content"]["parts"][0]["text"]
-                cleaned = clean_json_response(text)
-                return json.loads(cleaned)
+                return parse_assessment(text)
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8") if e.fp else ""
             raise RuntimeError(f"Gemini API call failed with status {e.code}: {error_body}")

@@ -52,13 +52,13 @@ def test_clone_repository_success(mock_run, mock_which):
     res = clone_repository("https://github.com/user/repo", temp_dir)
     
     assert res == Path(temp_dir)
-    mock_run.assert_called_once_with(
-        ["git", "clone", "--depth", "1", "https://github.com/user/repo", temp_dir],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=True
-    )
+    mock_run.assert_called_once()
+    args, kwargs = mock_run.call_args
+    assert args[0] == ["git", "clone", "--depth", "1", "https://github.com/user/repo", temp_dir]
+    assert kwargs["check"] is True
+    # Never hang on a credential prompt or a stalled transfer
+    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert kwargs["timeout"] > 0
 
 @patch("shutil.which")
 def test_clone_repository_git_missing(mock_which):

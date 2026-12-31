@@ -40,9 +40,8 @@ class ProjectProfiler:
     def profile_project(self, repo_path: Path) -> ProjectType:
         root_dir = repo_path.parent if repo_path.is_file() else repo_path
         
-        # 1. Direct path matches (e.g. self-scanning or containing folder names)
-        path_str = str(root_dir.resolve()).lower()
-        if "skillguard" in path_str:
+        # 1. Self-scan: only the project's own directory name counts
+        if "skillguard" in root_dir.resolve().name.lower():
             return ProjectType.SECURITY_SCANNER
 
         # 2. Check for Manifest.json (Browser extension)

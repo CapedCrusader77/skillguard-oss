@@ -32,7 +32,7 @@ def run_runtime_benchmark(urls: Iterable[str], output_path: str = "benchmark_res
             "mismatch_types": [],
             "mismatch_count": 0,
         }
-        temp_dir_obj = tempfile.TemporaryDirectory(prefix="skillguard_benchmark_")
+        temp_dir_obj = tempfile.TemporaryDirectory(prefix="sg_bench_")
         try:
             try:
                 repo = clone_repository(url, temp_dir_obj.name)
