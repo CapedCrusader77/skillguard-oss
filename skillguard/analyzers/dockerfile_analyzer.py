@@ -1,11 +1,23 @@
-import os
 import re
 from pathlib import Path
 from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
-from skillguard.models.finding import Finding
-from skillguard.core.repository_discovery import IGNORE_DIRS
+from skillguard.core.files import iter_files, read_text, relative_path
+from skillguard.models.finding import Finding, make_finding
+from skillguard.scanners.shell_scanner import RE_DECODE_TO_SHELL, RE_DOWNLOAD_TO_SHELL, logical_lines
+
+_RE_ADD_URL = re.compile(r"^ADD\s+(?:--\S+\s+)*https?://", re.IGNORECASE)
+_RE_CHMOD_777 = re.compile(r"chmod\s+(?:-\w+\s+)*(?:0?777|a\+rwx)\b", re.IGNORECASE)
+_RE_PRIVILEGED = re.compile(r"(?<!\S)--(?:privileged|security=insecure)\b", re.IGNORECASE)
+_RE_USER = re.compile(r"^USER\s+(\S+)", re.IGNORECASE)
+_RE_FROM = re.compile(r"^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE)
+
+
+def _is_dockerfile(path: Path) -> bool:
+    name = path.name.lower()
+    return name in {"dockerfile", "containerfile"} or name.startswith("dockerfile.") or name.endswith(".dockerfile")
+
 
 @register_analyzer
 class DockerfileAnalyzer(BaseAnalyzer):
@@ -14,126 +26,54 @@ class DockerfileAnalyzer(BaseAnalyzer):
     """
     def analyze(self, repo_path: Path) -> List[Finding]:
         findings: List[Finding] = []
-        
-        # Discover Dockerfiles
-        discovered = []
-        if repo_path.is_file():
-            if repo_path.name == "Dockerfile" or repo_path.name.startswith("Dockerfile."):
-                discovered.append(repo_path)
-            project_root = repo_path.parent
-        else:
-            project_root = repo_path
-            for root, dirs, files in os.walk(repo_path):
-                dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
-                for file in files:
-                    if file == "Dockerfile" or file.startswith("Dockerfile."):
-                        discovered.append(Path(root) / file)
-
-        for file_path in discovered:
-            try:
-                rel_path = str(file_path.relative_to(project_root)).replace("\\", "/")
-            except ValueError:
-                rel_path = str(file_path).replace("\\", "/")
-                
-            self._scan_dockerfile(file_path, rel_path, findings)
-
+        for file_path in iter_files(repo_path, _is_dockerfile):
+            content = read_text(file_path)
+            if content is not None:
+                self._scan_dockerfile(content, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_dockerfile(self, file_path: Path, rel_path: str, findings: List[Finding]):
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return
+    def _scan_dockerfile(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+        # Only the last stage decides which user the shipped container runs as.
+        user, user_line, stage_line = None, 0, 1
+        stages: set[str] = set()
 
-        lines = content.splitlines()
-        has_user_directive = False
-        last_user = None
-
-        # Regex patterns
-        re_remote_script = re.compile(r"RUN\s+.*(curl|wget).*\|\s*(bash|sh)\b", re.IGNORECASE)
-        re_add_url = re.compile(r"ADD\s+https?://", re.IGNORECASE)
-        re_chmod_777 = re.compile(r"chmod\s+(?:-R\s+)?777\b", re.IGNORECASE)
-        re_privileged = re.compile(r"\b--privileged\b", re.IGNORECASE)
-        re_user = re.compile(r"^USER\s+(\S+)", re.IGNORECASE)
-
-        for line_no, line in enumerate(lines, 1):
-            clean_line = line.strip()
-            if not clean_line or clean_line.startswith("#"):
+        for number, line in logical_lines(content):
+            if not line or line.startswith("#"):
                 continue
 
-            # Track USER directives
-            user_match = re_user.match(clean_line)
+            base = _RE_FROM.match(line)
+            if base:
+                image, alias = base.group(1), base.group(2)
+                user, user_line, stage_line = None, 0, number
+                if image.lower() not in stages:
+                    self._check_base_image(image, rel_path, number, findings)
+                if alias:
+                    stages.add(alias.lower())
+                continue
+
+            user_match = _RE_USER.match(line)
             if user_match:
-                has_user_directive = True
-                last_user = user_match.group(1).strip().lower()
+                user, user_line = user_match.group(1).strip().lower(), number
 
-            # Check: Remote script execution during build (curl/wget piped to bash/sh)
-            if re_remote_script.search(clean_line):
-                findings.append(Finding(
-                    id="DKR003",
-                    severity="CRITICAL",
-                    confidence="HIGH",
-                    category="CONTAINER_SECURITY",
-                    file=rel_path,
-                    line=line_no,
-                    message="Remote script execution during build (curl/wget piped to bash/sh) detected"
-                ))
+            if line.upper().startswith("RUN") and (RE_DOWNLOAD_TO_SHELL.search(line) or RE_DECODE_TO_SHELL.search(line)):
+                findings.append(make_finding("DKR003", rel_path, number, "Remote script execution during build (curl/wget piped to bash/sh) detected"))
+            if _RE_ADD_URL.match(line) and "--checksum" not in line.lower():
+                findings.append(make_finding("DKR004", rel_path, number, "ADD instruction used with an unverified remote URL"))
+            if _RE_CHMOD_777.search(line):
+                findings.append(make_finding("DKR005", rel_path, number, "Overly permissive file permissions (chmod 777) detected"))
+            if _RE_PRIVILEGED.search(line):
+                findings.append(make_finding("DKR006", rel_path, number, "Privileged container flag or run parameter detected"))
 
-            # Check: ADD remote URLs
-            if re_add_url.search(clean_line):
-                findings.append(Finding(
-                    id="DKR004",
-                    severity="HIGH",
-                    confidence="HIGH",
-                    category="CONTAINER_SECURITY",
-                    file=rel_path,
-                    line=line_no,
-                    message="ADD instruction used with remote URL (use curl or wget in RUN instead)"
-                ))
+        if user is None:
+            findings.append(make_finding("DKR002", rel_path, stage_line, "No USER instruction found; container runs as root by default"))
+        elif user.split(":")[0] in {"root", "0"}:
+            findings.append(make_finding("DKR001", rel_path, user_line, "Container configured to run as root user"))
 
-            # Check: chmod 777
-            if re_chmod_777.search(clean_line):
-                findings.append(Finding(
-                    id="DKR005",
-                    severity="HIGH",
-                    confidence="HIGH",
-                    category="CONTAINER_SECURITY",
-                    file=rel_path,
-                    line=line_no,
-                    message="Overly permissive file permissions (chmod 777) detected"
-                ))
-
-            # Check: Privileged container flag in RUN/ENV
-            if re_privileged.search(clean_line):
-                findings.append(Finding(
-                    id="DKR006",
-                    severity="HIGH",
-                    confidence="HIGH",
-                    category="CONTAINER_SECURITY",
-                    file=rel_path,
-                    line=line_no,
-                    message="Privileged container flag or run parameter detected"
-                ))
-
-        # Check: final container run user security
-        if has_user_directive:
-            if last_user in {"root", "0"}:
-                findings.append(Finding(
-                    id="DKR001",
-                    severity="HIGH",
-                    confidence="HIGH",
-                    category="CONTAINER_SECURITY",
-                    file=rel_path,
-                    line=len(lines),
-                    message="Container configured to run as root user"
-                ))
-        else:
-            findings.append(Finding(
-                id="DKR002",
-                severity="MEDIUM",
-                confidence="HIGH",
-                category="CONTAINER_SECURITY",
-                file=rel_path,
-                line=1,
-                message="No USER instruction found; container runs as root by default"
-            ))
+    @staticmethod
+    def _check_base_image(image: str, rel_path: str, number: int, findings: List[Finding]) -> None:
+        if image.lower() == "scratch" or "@sha256:" in image or "$" in image:
+            return
+        name = image.rpartition("/")[2]
+        tag = name.partition(":")[2]
+        if tag in {"", "latest"}:
+            findings.append(make_finding("DKR007", rel_path, number, f"Base image '{image}' has no fixed version"))

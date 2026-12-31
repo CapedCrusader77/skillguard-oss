@@ -25,11 +25,13 @@ requests>=2.0.0
     # 1. Typosquat: requestss (DEP001)
     # 2. Duplicate: requests (DEP002)
     # 3. Excessive permission: pycurl (DEP003)
-    assert len(findings) == 3
+    # 4. One summary for the ranges that are not pinned (DEP004)
+    assert len(findings) == 4
     ids = {f.id for f in findings}
     assert "DEP001" in ids
     assert "DEP002" in ids
     assert "DEP003" in ids
+    assert "DEP004" in ids
 
 def test_dependency_package_json(tmp_path: Path):
     # Setup mock package.json

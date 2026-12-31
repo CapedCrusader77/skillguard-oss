@@ -1,0 +1,119 @@
+"""Credential patterns, shared by detection and by redaction of report output."""
+
+from __future__ import annotations
+
+import re
+
+# Formats issued by a specific provider. A match is almost never a coincidence.
+PROVIDER_PATTERNS: dict[str, re.Pattern[str]] = {
+    "Anthropic API key": re.compile(r"\bsk-ant-[a-zA-Z0-9]{2,10}-[A-Za-z0-9_\-]{24,}"),
+    "OpenAI API key": re.compile(r"\bsk-(?:proj-|svcacct-|admin-)?[a-zA-Z0-9_]{32,}\b"),
+    "GitHub token": re.compile(r"\bgh[pousr]_[a-zA-Z0-9]{36,}\b|\bgithub_pat_[a-zA-Z0-9_]{82}\b"),
+    "GitLab token": re.compile(r"\bglpat-[a-zA-Z0-9_\-]{20,}"),
+    "AWS access key": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    "Google API key": re.compile(r"\bAIza[a-zA-Z0-9_\-]{35}\b"),
+    "Slack token": re.compile(r"\bxox[abeoprs]-[a-zA-Z0-9\-]{10,}"),
+    "Slack webhook": re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}"),
+    "Discord webhook": re.compile(r"https://(?:\w+\.)?discord(?:app)?\.com/api/webhooks/\d{15,}/[\w\-]{40,}"),
+    "Telegram bot token": re.compile(r"\b\d{8,10}:AA[\w\-]{33}\b"),
+    "Stripe live key": re.compile(r"\b[sr]k_live_[a-zA-Z0-9]{20,}\b"),
+    "Hugging Face token": re.compile(r"\bhf_[a-zA-Z0-9]{30,}\b"),
+    "npm token": re.compile(r"\bnpm_[a-zA-Z0-9]{36}\b"),
+    "PyPI token": re.compile(r"\bpypi-AgEIcHlwaS5vcmc[\w\-]{40,}"),
+    "SendGrid key": re.compile(r"\bSG\.[\w\-]{20,24}\.[\w\-]{39,45}"),
+    "JSON Web Token": re.compile(r"\beyJ[a-zA-Z0-9_\-]{8,}\.eyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}"),
+}
+
+# Spans lines, and needs key material after the header: code that merely prints
+# or looks for the header is not a leak.
+PRIVATE_KEY_PATTERN = re.compile(
+    r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:\\[rn]|[\s\"'+,\\])*(?:(?:Proc-Type|DEK-Info|Version|Comment)[^\n]{0,80}\s*)*"
+    r"[A-Za-z0-9+/=]{20,}"
+)
+
+BEARER_PATTERN = re.compile(r"\bBearer\s+(?=[\w\-.~+/]*\d)([\w\-.~+/]{20,}=*)", re.I)
+
+# name = "value", name: "value", "name": "value"
+ASSIGNMENT_PATTERN = re.compile(
+    r"(?P<name>[A-Za-z_][\w\-]{1,60})[\"']?\s*(?::\s*(?:str|string)\s*)?(?:=(?!=)|:)\s*(?P<quote>[\"'])(?P<value>[^\"'\s${}]{8,})(?P=quote)"
+)
+# NAME=value without quotes, as written in .env files
+ENV_LINE_PATTERN = re.compile(r"^(?:export\s+)?(?P<name>[A-Za-z_]\w{1,60})\s*=\s*(?P<value>[^\s\"'$#{}]{8,})\s*(?:#.*)?$")
+
+_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+_SECRET_LAST_WORDS = {"password", "passwd", "pwd", "pass", "passphrase", "secret", "token", "apikey"}
+_SECRET_KEY_PREFIXES = {"api", "private", "secret", "access", "encryption", "signing", "auth", "master"}
+_VOCABULARY = {
+    "access", "refresh", "id", "api", "key", "token", "secret", "password", "bearer", "type", "name", "user", "username",
+    "auth", "authorization", "client", "header", "csrf", "xsrf", "session", "oauth", "public", "private", "field", "input", "value",
+    "string", "text", "new", "current", "confirm", "reset", "forgot", "env", "required", "missing", "invalid", "default", "none",
+}
+_PLACEHOLDER = re.compile(
+    r"your|example|change[-_ ]?me|placeholder|dummy|sample|fake|mock|redacted|insert|replace|todo|<.*>|\*{3,}|\.{3,}|x{4,}|0{8,}|1234567|abcdef|\bfoo|\bbar\b|test[-_]?(?:key|token|secret|password)|not[-_]?a[-_]?real",
+    re.I,
+)
+
+
+def is_secret_name(name: str) -> bool:
+    """True for names whose value is a secret: ``dbPassword``, ``API_KEY``.
+
+    Only the end of the name counts, so ``token_type``, ``secretName``, and
+    ``bypass`` are not treated as credentials.
+    """
+    words = [word.lower() for word in _NAME_WORDS.findall(name)]
+    while words and words[-1].isdigit():
+        words.pop()
+    if not words:
+        return False
+    if words[-1] in _SECRET_LAST_WORDS:
+        return True
+    return words[-1] == "key" and len(words) > 1 and words[-2] in _SECRET_KEY_PREFIXES
+
+
+def is_placeholder(value: str) -> bool:
+    """True for documentation stand-ins such as ``your-api-key`` or ``access_token``."""
+    if _PLACEHOLDER.search(value):
+        return True
+    words = [word.lower() for word in _NAME_WORDS.findall(value)]
+    return bool(words) and all(word in _VOCABULARY for word in words)
+
+
+def is_placeholder_token(token: str, *, example_context: bool = False) -> bool:
+    """True for provider-shaped stand-ins such as ``ghp_xxxxxxxx``.
+
+    In tests and documentation, typed-out sequences count as stand-ins too.
+    Elsewhere they are reported: a wrong "ignore" is worse than a wrong alert.
+    """
+    if "EXAMPLE" in token:
+        return True
+    body = re.split(r"[_\-]", token)[-1]
+    if len(token) > 20 and len(set(body)) <= 3:
+        return True
+    return example_context and bool(re.search(r"abcdef|123456|x{6,}", token, re.I))
+
+
+def looks_like_reference(value: str) -> bool:
+    """True when the text names where a secret lives instead of being one."""
+    return bool(re.match(r"(?:env|secret|vault|ssm|op|arn|file)s?[:.]|[\w.]+\(|(?:process|os|sys|import|config|settings|self|this)\.|https?://[^@]*$|/|\./|~/", value, re.I))
+
+
+def _mask(value: str) -> str:
+    return f"{value[:4]}…" if len(value) > 12 else "…"
+
+
+def redact(text: str) -> str:
+    """Mask every recognizable credential before text enters a report."""
+    for pattern in PROVIDER_PATTERNS.values():
+        text = pattern.sub(lambda match: _mask(match.group(0)) + "[redacted]", text)
+    text = PRIVATE_KEY_PATTERN.sub("-----BEGIN PRIVATE KEY-----[redacted]", text)
+    text = BEARER_PATTERN.sub("Bearer [redacted]", text)
+
+    def assignment(match: re.Match[str]) -> str:
+        if not is_secret_name(match["name"]) or "[redacted]" in match["value"]:
+            return match.group(0)
+        start, end = match.start("value") - match.start(), match.end("value") - match.start()
+        return match.group(0)[:start] + "[redacted]" + match.group(0)[end:]
+
+    text = ASSIGNMENT_PATTERN.sub(assignment, text)
+    return ENV_LINE_PATTERN.sub(assignment, text)

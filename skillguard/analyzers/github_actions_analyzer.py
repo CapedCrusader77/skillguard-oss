@@ -1,137 +1,109 @@
-import os
 import re
 from pathlib import Path
 from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
-from skillguard.models.finding import Finding
+from skillguard.core.credentials import PROVIDER_PATTERNS, is_placeholder, is_secret_name
+from skillguard.core.files import iter_files, read_text, relative_path
+from skillguard.models.finding import Finding, make_finding
+from skillguard.scanners.shell_scanner import RE_DECODE_TO_SHELL, RE_DOWNLOAD_TO_SHELL
+
+_RE_USES = re.compile(r"^(?:-\s*)?uses\s*:\s*[\"']?([^#\s\"']+)")
+_RE_SHA = re.compile(r"^[a-fA-F0-9]{40}$")
+_RE_RUN = re.compile(r"^(\s*)(-\s+)?run\s*:\s*(.*)$")
+_RE_SCRIPT = re.compile(r"^(\s*)(-\s+)?script\s*:\s*(.*)$")
+_RE_PLAIN_VALUE = re.compile(r"^(?:-\s*)?([\w\-]+)\s*:\s*[\"']?([^\"'\s${}#][^\"'\s]{10,})[\"']?\s*(?:#.*)?$")
+# Event fields that anyone who can open an issue or pull request can write.
+_RE_UNTRUSTED = re.compile(
+    r"\$\{\{[^}]*\bgithub\.(?:head_ref\b|event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.(?:ref|label|repo\.\w+))"
+    r"|comment\.body|review\.body|review_comment\.body|discussion\.(?:title|body)|pages\b[^}]*page_name"
+    r"|commits\b[^}]*\.(?:message|author\.\w+)|head_commit\.(?:message|author\.\w+)|workflow_run\.(?:head_branch|head_commit[\w.]*|display_title)))",
+    re.I,
+)
+_RE_PR_CHECKOUT = re.compile(r"github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)|refs/pull/", re.I)
+
+
+def _is_workflow(path: Path) -> bool:
+    if path.suffix.lower() not in {".yml", ".yaml"}:
+        return False
+    return path.name in {"action.yml", "action.yaml"} or path.parent.as_posix().endswith(".github/workflows")
+
 
 @register_analyzer
 class GithubActionsAnalyzer(BaseAnalyzer):
     """
-    Scans GitHub Actions workflow YAML files for supply chain vulnerabilities:
-    - Remote script downloads and runs (curl/wget | bash)
-    - Untrusted/unpinned third-party actions (not pinned to commit SHA)
-    - Hardcoded secrets or tokens in environment blocks.
+    Scans GitHub Actions workflows and action definitions for supply chain
+    vulnerabilities: remote scripts, unpinned actions, hardcoded secrets,
+    script injection, and pull request code running with write access.
     """
     def analyze(self, repo_path: Path) -> List[Finding]:
         findings: List[Finding] = []
-        
-        # Discover workflows in .github/workflows/
-        discovered = []
-        workflow_dir = repo_path / ".github" / "workflows"
-        
-        # Also check if target is a file itself and matches workflow yaml
-        if repo_path.is_file():
-            if repo_path.suffix in {".yml", ".yaml"} and ".github/workflows" in str(repo_path.resolve()):
-                discovered.append(repo_path)
-            project_root = repo_path.parent
-        else:
-            project_root = repo_path
-            if workflow_dir.exists() and workflow_dir.is_dir():
-                for root, _, files in os.walk(workflow_dir):
-                    for file in files:
-                        if file.endswith(".yml") or file.endswith(".yaml"):
-                            discovered.append(Path(root) / file)
-
-        for file_path in discovered:
-            try:
-                rel_path = str(file_path.relative_to(project_root)).replace("\\", "/")
-            except ValueError:
-                rel_path = str(file_path).replace("\\", "/")
-                
-            self._scan_workflow(file_path, rel_path, findings)
-
+        for file_path in iter_files(repo_path, _is_workflow, hidden_dirs={".github"}):
+            content = read_text(file_path)
+            if content is not None:
+                self._scan_workflow(content, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_workflow(self, file_path: Path, rel_path: str, findings: List[Finding]):
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return
+    def _scan_workflow(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+        script_indent: int | None = None
+        runs_for_forks = bool(re.search(r"^\s*(?:-\s*)?pull_request_target\b|^on\s*:.*\bpull_request_target\b", content, re.M))
 
-        lines = content.splitlines()
-
-        # Regex patterns
-        re_remote_script = re.compile(r"\b(curl|wget).*\|\s*(bash|sh)\b", re.IGNORECASE)
-        re_uses = re.compile(r"^(?:-\s*)?uses\s*:\s*([^#\s]+)")
-        re_sha = re.compile(r"^[a-fA-F0-9]{40}$")
-        
-        # Pattern for potential exposed hardcoded secrets in YAML env/with fields
-        re_yaml_secret = re.compile(
-            r"(token|password|secret|key|passwd|auth)\s*:\s*[\"']?([^\"'\$\{\}\s][^\"'\s]{10,})[\"']?",
-            re.IGNORECASE
-        )
-        # Match common API key prefix strings
-        re_pat = re.compile(r"ghp_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}")
-        re_openai = re.compile(r"sk-[a-zA-Z0-9]{48}")
-
-        for line_no, line in enumerate(lines, 1):
-            clean_line = line.strip()
-            if not clean_line or clean_line.startswith("#"):
+        for number, line in enumerate(content.splitlines(), 1):
+            clean = line.strip()
+            if not clean or clean.startswith("#"):
                 continue
+            indent = len(line) - len(line.lstrip())
+            if script_indent is not None and indent <= script_indent:
+                script_indent = None
+            block = _RE_RUN.match(line) or _RE_SCRIPT.match(line)
+            if block:
+                script_indent = len(block.group(1)) + len(block.group(2) or "")
+            in_script = script_indent is not None
 
-            # Check: Remote script execution (curl/wget | bash)
-            if re_remote_script.search(clean_line):
-                findings.append(Finding(
-                    id="GHA001",
-                    severity="CRITICAL",
-                    confidence="HIGH",
-                    category="SUPPLY_CHAIN",
-                    file=rel_path,
-                    line=line_no,
-                    message="Remote script execution (curl/wget piped to bash/sh) detected in workflow step"
-                ))
+            if RE_DOWNLOAD_TO_SHELL.search(clean) or RE_DECODE_TO_SHELL.search(clean):
+                findings.append(make_finding("GHA001", rel_path, number, "Remote script execution (curl/wget piped to bash/sh) detected in workflow step"))
 
-            # Check: Uses directive with unpinned action
-            uses_match = re_uses.match(clean_line)
-            if uses_match:
-                action_ref = uses_match.group(1).strip()
-                if not (action_ref.startswith("./") or action_ref.startswith("/") or action_ref.startswith("docker://")):
-                    if "@" in action_ref:
-                        action, version = action_ref.split("@", 1)
-                        if not re_sha.match(version):
-                            findings.append(Finding(
-                                id="GHA002",
-                                severity="MEDIUM",
-                                confidence="HIGH",
-                                category="SUPPLY_CHAIN",
-                                file=rel_path,
-                                line=line_no,
-                                message=f"Action not pinned to immutable commit SHA: '{action}' (current version: '{version}')"
-                            ))
-                    else:
-                        findings.append(Finding(
-                            id="GHA002",
-                            severity="MEDIUM",
-                            confidence="HIGH",
-                            category="SUPPLY_CHAIN",
-                            file=rel_path,
-                            line=line_no,
-                            message=f"Action does not specify a version or commit SHA: '{action_ref}'"
-                        ))
+            uses = _RE_USES.match(clean)
+            if uses:
+                self._check_action(uses.group(1), rel_path, number, findings)
 
-            # Check: Secret exposure inside YAML env/args
-            secret_match = re_yaml_secret.search(clean_line)
-            if secret_match:
-                key, val = secret_match.group(1), secret_match.group(2)
-                if not ("secrets." in val or "env." in val or "steps." in val or "github." in val):
-                    findings.append(Finding(
-                        id="GHA003",
-                        severity="CRITICAL",
-                        confidence="MEDIUM",
-                        category="SUPPLY_CHAIN",
-                        file=rel_path,
-                        line=line_no,
-                        message=f"Potential hardcoded token or secret detected in parameter '{key}'"
-                    ))
-            elif re_pat.search(clean_line) or re_openai.search(clean_line):
-                findings.append(Finding(
-                    id="GHA003",
-                    severity="CRITICAL",
-                    confidence="HIGH",
-                    category="SUPPLY_CHAIN",
-                    file=rel_path,
-                    line=line_no,
-                    message="Hardcoded API token or credential string detected in workflow file"
-                ))
+            untrusted = _RE_UNTRUSTED.search(clean) if in_script else None
+            if untrusted:
+                field = re.search(r"github\.[\w.\[\]*]+", untrusted.group(0))
+                findings.append(make_finding(
+                    "GHA004", rel_path, number,
+                    f"Text controlled by outsiders is pasted into a script: {field.group(0) if field else 'event data'}"))
+
+            if runs_for_forks and re.match(r"(?:ref|repository)\s*:", clean) and _RE_PR_CHECKOUT.search(clean):
+                findings.append(make_finding("GHA005", rel_path, number, "pull_request_target workflow checks out the pull request's code"))
+
+            if re.match(r"permissions\s*:\s*write-all\b", clean):
+                findings.append(make_finding("GHA006", rel_path, number, "The workflow token can write to everything (permissions: write-all)"))
+
+            self._check_secret(clean, rel_path, number, findings)
+
+    @staticmethod
+    def _check_action(reference: str, rel_path: str, number: int, findings: List[Finding]) -> None:
+        if reference.startswith(("./", "/")):
+            return
+        if reference.startswith("docker://"):
+            if "@sha256:" not in reference:
+                findings.append(make_finding("GHA002", rel_path, number, f"Container action not pinned to a digest: '{reference}'"))
+            return
+        action, _, version = reference.partition("@")
+        if not version:
+            findings.append(make_finding("GHA002", rel_path, number, f"Action does not specify a version or commit SHA: '{reference}'"))
+        elif not _RE_SHA.match(version):
+            findings.append(make_finding("GHA002", rel_path, number, f"Action not pinned to immutable commit SHA: '{action}' (current version: '{version}')"))
+
+    @staticmethod
+    def _check_secret(line: str, rel_path: str, number: int, findings: List[Finding]) -> None:
+        provider = next((name for name, pattern in PROVIDER_PATTERNS.items() if pattern.search(line)), None)
+        if provider:
+            findings.append(make_finding("GHA003", rel_path, number, f"Hardcoded credential detected in workflow file: {provider}"))
+            return
+        assignment = _RE_PLAIN_VALUE.match(line)
+        if assignment and is_secret_name(assignment.group(1)) and not is_placeholder(assignment.group(2)):
+            findings.append(make_finding(
+                "GHA003", rel_path, number,
+                f"Potential hardcoded token or secret detected in parameter '{assignment.group(1)}'", confidence="MEDIUM"))

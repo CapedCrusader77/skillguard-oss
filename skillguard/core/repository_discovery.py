@@ -23,8 +23,17 @@ IGNORE_DIRS = {
 SUPPORTED_EXTENSIONS = {
     ".py": "Python",
     ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".mjs": "JavaScript",
+    ".cjs": "JavaScript",
     ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".mts": "TypeScript",
+    ".cts": "TypeScript",
     ".dart": "Dart",
+    ".sh": "Shell",
+    ".bash": "Shell",
+    ".zsh": "Shell",
 }
 
 # Extensible extensions mapping for future languages

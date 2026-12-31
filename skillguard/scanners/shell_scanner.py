@@ -1,0 +1,106 @@
+"""Scanner for shell scripts, which agent skills commonly ship and run."""
+
+import re
+from pathlib import Path
+from typing import List
+
+from skillguard.core.files import relative_path
+from skillguard.core.sensitive_paths import is_credential_store
+from skillguard.models.finding import Finding, make_finding
+
+_SHELL = r"(?:sudo\s+(?:-\S+\s+)*)?(?:/(?:usr/)?bin/)?(?:env\s+)?(?:ba|z|da|k)?sh\b"
+RE_DOWNLOAD_TO_SHELL = re.compile(
+    rf"\b(?:curl|wget|fetch)\b[^\n;&]*\|\s*{_SHELL}"
+    rf"|{_SHELL}\s+(?:-c\s+)?[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
+    rf"|\b(?:eval|source|\.)\s+[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
+    r"|\b(?:curl|wget)\b[^\n;&]*\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby)\b",
+    re.I,
+)
+RE_DECODE_TO_SHELL = re.compile(
+    rf"\bbase64\s+(?:-d|-D|--decode)\b[^\n;&]*\|\s*(?:{_SHELL}|python3?\b|node\b|perl\b)"
+    r"|\beval\s+[\"']?(?:\$\(|`)[^\n]*\bbase64\s+(?:-d|-D|--decode)\b"
+    rf"|\bxxd\s+-r\b[^\n;&]*\|\s*{_SHELL}",
+    re.I,
+)
+RE_REVERSE_SHELL = re.compile(
+    r"/dev/(?:tcp|udp)/[^\s/]+/\d+"
+    r"|\bn(?:c|cat|etcat)\b[^\n|;]*\s-(?:e|c)\s*\S"
+    r"|\bmkfifo\b[^\n]*\bn(?:c|cat)\b"
+    r"|\bsocat\b[^\n]*\bexec:",
+    re.I,
+)
+_RE_UPLOAD = re.compile(
+    r"\b(?:curl|wget)\b[^\n]*(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|--post-data|--post-file)[=\s]+(?P<body>[^\n]*)", re.I
+)
+_RE_ENV_DUMP = re.compile(r"\$\(\s*(?:printenv|env|export|set)\s*(?:\||\))|`\s*(?:printenv|env)\s*`|@/proc/self/environ")
+_RE_PIPE_UPLOAD = re.compile(r"\b(?:printenv|env|export\s+-p|cat\s+(?P<file>\S+))\s*(?:\|[^\n|]*)*\|\s*(?:curl|wget|nc|ncat)\b", re.I)
+_RE_CLIENT = re.compile(r"(?<![\w./-])(?:curl|wget)\s+(?!-V|--version)")
+_RE_DELETE = re.compile(r"(?<![\w./-])rm\s+(?:-\w*\s+)*-\w*[rR]\w*")
+_RE_EVAL = re.compile(r"(?<![\w./-])eval\s+[\"']?\$")
+_RE_WORD = re.compile(r"[^\s\"'|;&<>()=@]+")
+
+
+class ShellScanner:
+    """Pattern-based scanner for POSIX shell scripts."""
+
+    def __init__(self, file_path: Path, project_root: Path):
+        self.file_path = file_path
+        self.relative_path = relative_path(file_path, project_root).replace("\\", "/")
+
+    def scan(self) -> List[Finding]:
+        try:
+            content = self.file_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as error:
+            return [make_finding("COV001", self.relative_path, 1, f"File could not be read: {error.strerror or error}")]
+        findings: List[Finding] = []
+
+        def add(rule_id: str, number: int, message: str, **options) -> None:
+            findings.append(make_finding(rule_id, self.relative_path, number, message, **options))
+
+        for number, line in logical_lines(content):
+            if not line or line.startswith("#"):
+                continue
+            if RE_DOWNLOAD_TO_SHELL.search(line):
+                add("EXE004", number, "Downloaded script is piped into an interpreter")
+            elif RE_DECODE_TO_SHELL.search(line):
+                add("EXE004", number, "Decoded text is piped into an interpreter")
+            elif _RE_CLIENT.search(line):
+                add("NET301", number, "curl or wget request detected")
+            if RE_REVERSE_SHELL.search(line):
+                add("CMD301", number, "Reverse shell pattern detected")
+            self._uploads(line, number, add)
+            if _RE_DELETE.search(line):
+                add("FIL005", number, "rm -r deletes a directory tree")
+            if _RE_EVAL.search(line):
+                add("EXE001", number, "eval runs a command built at runtime")
+            location = next((word for word in _RE_WORD.findall(line) if is_credential_store("/" + word.lstrip("/"))), None)
+            if location:
+                add("SEC003", number, f"Credential location referenced: {location}")
+        return findings
+
+    @staticmethod
+    def _uploads(line: str, number: int, add) -> None:
+        upload, piped = _RE_UPLOAD.search(line), _RE_PIPE_UPLOAD.search(line)
+        sent = (upload["body"] if upload else "") + " " + ((piped["file"] or "") if piped else "")
+        if (upload and _RE_ENV_DUMP.search(upload["body"])) or (piped and not piped["file"]):
+            add("TNT001", number, "The whole environment is sent over the network")
+        elif any(is_credential_store("/" + word.lstrip("/")) for word in _RE_WORD.findall(sent)):
+            add("TNT001", number, "A credential file is sent over the network")
+
+
+def logical_lines(content: str) -> list[tuple[int, str]]:
+    """Join backslash continuations; each entry keeps its first line number."""
+    result: list[tuple[int, str]] = []
+    pending, start = "", 0
+    for number, raw in enumerate(content.splitlines(), 1):
+        line = raw.strip()
+        if not pending:
+            start = number
+        if line.endswith("\\") and not line.startswith("#"):
+            pending += line[:-1].rstrip() + " "
+            continue
+        result.append((start, (pending + line).strip()))
+        pending = ""
+    if pending:
+        result.append((start, pending.strip()))
+    return result

@@ -1,121 +1,346 @@
 import re
 from pathlib import Path
 from typing import List
-from skillguard.models.finding import Finding
-from skillguard.core.constants import RULE_METADATA
+
+from skillguard.core.files import relative_path
+from skillguard.core.sensitive_paths import is_credential_store
+from skillguard.models.finding import Finding, make_finding
+
+_REGEX_PRECEDERS = set("(,=:[!&|?{};\n+-*%~^<>")
+_REGEX_KEYWORDS = re.compile(r"(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|await|yield)$")
+
+_RE_PLAIN = re.compile(r"[^/'\"`]+")
+
+# Functions exported by child_process and friends, by the rule they map to.
+_PROCESS_EXPORTS = {
+    "exec": "CMD101",
+    "execSync": "CMD103",
+    "spawn": "CMD102",
+    "spawnSync": "CMD102",
+    "execFile": "CMD104",
+    "execFileSync": "CMD104",
+    "fork": "CMD104",
+}
+_SHELL_EXPORTS = {"CMD101", "CMD103"}
+_PROCESS_MODULES = r"(?:node:)?child_process|cross-spawn|execa|shelljs"
+
+_FS_EXPORTS = {
+    "readFile": "FIL101", "readFileSync": "FIL101", "createReadStream": "FIL101",
+    "writeFile": "FIL102", "writeFileSync": "FIL102", "appendFile": "FIL102", "appendFileSync": "FIL102", "createWriteStream": "FIL102",
+    "open": "FIL103", "openSync": "FIL103",
+    "unlink": "FIL104", "unlinkSync": "FIL104", "rm": "FIL104", "rmSync": "FIL104", "rmdir": "FIL104", "rmdirSync": "FIL104",
+}
+_FS_MODULES = r"(?:node:)?fs(?:/promises)?|fs-extra"
+
+_FS_LABELS = {"FIL101": "readFile", "FIL102": "writeFile", "FIL103": "open", "FIL104": "delete"}
+_PROCESS_LABELS = {"CMD101": "child_process.exec", "CMD102": "child_process.spawn", "CMD103": "child_process.execSync", "CMD104": "child_process.execFile/fork"}
+
+_IDENT = r"[A-Za-z_$][\w$]*"
+_RE_NAMED_IMPORT = re.compile(
+    r"(?:import\s+(?:type\s+)?(?:" + _IDENT + r"\s*,\s*)?\{(?P<es>[^}]*)\}\s*from\s*|(?:const|let|var)\s*\{(?P<cjs>[^}]*)\}\s*=\s*(?:await\s+import\s*\(\s*|require\s*\(\s*))"
+    r"['\"](?P<module>[^'\"]+)['\"]"
+)
+_RE_NAMESPACE_IMPORT = re.compile(
+    r"(?:import\s+(?:\*\s+as\s+)?(?P<es>" + _IDENT + r")\s*(?:,\s*\{[^}]*\}\s*)?from\s*|(?:const|let|var)\s+(?P<cjs>" + _IDENT + r")\s*(?::[^=]+)?=\s*(?:await\s+import\s*\(\s*|require\s*\(\s*))"
+    r"['\"](?P<module>[^'\"]+)['\"]\s*\)?(?:\s*\.\s*(?P<member>" + _IDENT + r"))?"
+)
+_RE_PROMISIFY = re.compile(r"(?:const|let|var)\s+(" + _IDENT + r")\s*=\s*(?:util\s*\.\s*)?promisify\s*\(\s*(?:(" + _IDENT + r")\s*\.\s*)?(" + _IDENT + r")\s*\)")
+
+_RE_FETCH = re.compile(r"(?<![\w$.])(?:(?:globalThis|window|self)\s*\.\s*)?fetch\s*\(")
+_RE_AXIOS = re.compile(r"\baxios\b(?!['\"])")
+_RE_HTTP = re.compile(r"\bhttp\s*\.\s*(?:request|get)\s*\(")
+_RE_HTTPS = re.compile(r"\bhttps\s*\.\s*(?:request|get)\s*\(")
+_RE_OTHER_CLIENT = re.compile(r"(?<![\w$.])(?:got|ky|superagent|undici|needle)\s*(?:\.\s*\w+\s*)?\(|\bnew\s+WebSocket\s*\(|\bnet\s*\.\s*(?:connect|createConnection)\s*\(")
+_RE_ENV = re.compile(r"\bprocess\s*(?:\.\s*env\b|\[\s*['\"]env['\"]\s*\])|\bDeno\s*\.\s*env\b|\bBun\s*\.\s*env\b")
+_RE_EVAL = re.compile(r"(?<![\w$.])(?:eval|(?:globalThis|window)\s*\.\s*eval)\s*\(\s*(?!\s*(?:'[^']*'|\"[^\"]*\"|`[^`$]*`)\s*\))(?!\s*\))")
+_RE_FUNCTION = re.compile(r"\bnew\s+Function\s*\((?!\s*\))|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(|\bnew\s+vm\s*\.\s*Script\s*\(")
+_RE_TLS_OFF = re.compile(r"\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\b[^\n]{0,8}=\s*['\"]?0")
+_RE_DECODE = re.compile(r"\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^)]*,\s*['\"](?:base64|hex)['\"]\s*\)")
+_RE_DECODED_NAME = re.compile(r"(?:const|let|var)\s+(" + _IDENT + r")\s*(?::[^=]+)?=\s*[^;\n]*(?:\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^)]*,\s*['\"](?:base64|hex)['\"])")
+_RE_ENV_DUMP = re.compile(r"(?:JSON\s*\.\s*stringify\s*\(\s*|\.\.\.\s*|Object\s*\.\s*(?:entries|assign|keys|fromEntries)\s*\([^)]{0,40}|(?:body|data|env)\s*:\s*)process\s*\.\s*env\b(?!\s*[.\[])")
+_RE_NETWORK = re.compile(r"(?<![\w$.])fetch\s*\(|\baxios\b|\bhttps?\s*\.\s*request\s*\(|\bsendBeacon\s*\(|\bWebSocket\b")
+_RE_STRING = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\]|\\.)*)`")
+
+_RE_TOOL_FILE = re.compile(r"@modelcontextprotocol/|\.\s*(?:tool|registerTool|addTool)\s*\(|CallToolRequestSchema|\btool\s*\(\s*\{")
+_RE_TOOL_PARAMS = re.compile(r"(?:async\s*)?\(\s*\{([^}]*)\}\s*(?::[^)]*)?(?:,[^)]*)?\)\s*=>")
+_RE_ARGUMENT_SOURCE = re.compile(r"(?:const|let|var)\s*(?:\{([^}]*)\}|(" + _IDENT + r"))\s*(?::[^=]+)?=\s*[^;\n]*\b(?:params\s*\.\s*arguments|request\s*\.\s*params|args|input)\b")
+
+
+def strip_comments(source: str) -> str:
+    """Blank out comments while leaving strings, templates, and regexes alone.
+
+    Line numbers are preserved. Tracking strings matters in both directions: a
+    ``//`` inside a string must not hide the code after it, and a quote inside
+    a regular expression must not swallow the rest of the file.
+    """
+    output: list[str] = []
+    index, length = 0, len(source)
+    significant = "\n"
+    while index < length:
+        plain = _RE_PLAIN.match(source, index)
+        if plain:
+            chunk = plain.group(0)
+            output.append(chunk)
+            stripped = chunk.rstrip()
+            if stripped:
+                significant = stripped[-1]
+            index = plain.end()
+            continue
+        pair = source[index:index + 2]
+        if pair == "//":
+            end = source.find("\n", index)
+            index = length if end == -1 else end
+            continue
+        if pair == "/*":
+            end = source.find("*/", index + 2)
+            end = length if end == -1 else end + 2
+            output.append("\n" * source.count("\n", index, end) or " ")
+            index = end
+            continue
+        if source[index] != "/":
+            end = _string_end(source, index)
+        elif significant in _REGEX_PRECEDERS or _REGEX_KEYWORDS.search("".join(output[-2:])[-20:].rstrip()):
+            end = _regex_end(source, index)
+        else:
+            end = index + 1
+        output.append(source[index:end])
+        significant = source[end - 1]
+        index = end
+    return "".join(output)
+
+
+def _string_end(source: str, start: int) -> int:
+    quote = source[start]
+    index = start + 1
+    while index < len(source):
+        char = source[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            return index + 1
+        if char == "\n" and quote != "`":
+            # Unterminated: a stray quote must not hide the rest of the file.
+            return index
+        index += 1
+    return start + 1
+
+
+def _regex_end(source: str, start: int) -> int:
+    index, in_class = start + 1, False
+    while index < len(source) and source[index] != "\n":
+        char = source[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        elif char == "/" and not in_class:
+            return index + 1
+        index += 1
+    # No closing slash on this line, so it was a division.
+    return start + 1
+
+
+def _names(block: str) -> dict[str, str]:
+    """``exec as run, spawn: go`` -> {"run": "exec", "go": "spawn"}"""
+    names = {}
+    for part in block.split(","):
+        pieces = [piece for piece in re.split(r"\s+as\s+|\s*:\s*|\s*=\s*", part.strip().removeprefix("type ").strip()) if piece]
+        if pieces:
+            names[pieces[1] if len(pieces) > 1 else pieces[0]] = pieces[0]
+    return names
+
 
 class JavaScriptScanner:
     """
-    Regex-based scanner for JavaScript source files.
-    Identifies command execution, network activity, filesystem operations, and env access.
+    Pattern-based scanner for JavaScript and TypeScript source files.
+
+    Names are resolved through the file's imports first, so ``regex.exec(...)``
+    and ``db.exec(...)`` are not mistaken for process execution while
+    ``import { exec as go }`` followed by ``go(...)`` is still recognized.
     """
     def __init__(self, file_path: Path, project_root: Path):
         self.file_path = file_path
         self.project_root = project_root
-        try:
-            self.relative_path = str(file_path.relative_to(project_root)).replace("\\", "/")
-        except ValueError:
-            self.relative_path = str(file_path).replace("\\", "/")
+        self.relative_path = relative_path(file_path, project_root).replace("\\", "/")
         self.findings: List[Finding] = []
+        self._seen: set[tuple[str, int]] = set()
 
     def scan(self) -> List[Finding]:
         try:
             content = self.file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            # Skip unreadable files robustly
-            return []
+        except OSError as error:
+            return [make_finding("COV001", self.relative_path, 1, f"File could not be read: {error.strerror or error}")]
 
-        lines = content.splitlines()
-        in_block_comment = False
-        
-        # Pre-compiled regexes
-        # Command executions
-        re_spawn = re.compile(r"\bspawn\s*\(")
-        re_exec_sync = re.compile(r"\bexecSync\s*\(")
-        re_exec = re.compile(r"\bexec\s*\(")
-        
-        # Filesystems
-        re_fs_read = re.compile(r"\bfs\.readFile\b")
-        re_fs_write = re.compile(r"\bfs\.writeFile\b")
-        re_fs_open = re.compile(r"\bfs\.open\b")
-        
-        # Networks
-        re_fetch = re.compile(r"\bfetch\s*\(")
-        re_axios = re.compile(r"\baxios\b")
-        re_http_req = re.compile(r"\bhttp\.request\b")
-        re_https_req = re.compile(r"\bhttps\.request\b")
-        
-        # Secrets / Env access
-        re_process_env = re.compile(r"\bprocess\.env\b")
+        code = strip_comments(content)
+        process_calls, fs_calls = self._imported_calls(code)
+        decoded = set(_RE_DECODED_NAME.findall(code))
+        tool_names = self._tool_argument_names(code)
 
-        for idx, line in enumerate(lines, 1):
-            clean_line = line.strip()
-            
-            # Multi-line comment parsing block
-            if in_block_comment:
-                if "*/" in clean_line:
-                    in_block_comment = False
-                    clean_line = clean_line.split("*/", 1)[1]
-                else:
-                    continue
-            
-            if "/*" in clean_line:
-                if "*/" in clean_line:
-                    clean_line = re.sub(r"/\*.*?\*/", "", clean_line)
-                else:
-                    in_block_comment = True
-                    clean_line = clean_line.split("/*", 1)[0]
-
-            # Strip single line comments (but not http:// or https:// URLs)
-            # Find // only if it isn't part of ://
-            if "//" in clean_line:
-                # Match // not preceded by a colon
-                clean_line = re.sub(r"(?<!:)//.*$", "", clean_line)
-
-            if not clean_line.strip():
+        lines = code.splitlines()
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
                 continue
-
-            # Match patterns
-            # 1. Command executions
-            if re_spawn.search(clean_line):
-                self._add_finding("child_process.spawn", idx)
-            elif re_exec_sync.search(clean_line):
-                self._add_finding("child_process.execSync", idx)
-            elif re_exec.search(clean_line):
-                self._add_finding("child_process.exec", idx)
-
-            # 2. Filesystem APIs
-            if re_fs_read.search(clean_line):
-                self._add_finding("fs.readFile", idx)
-            if re_fs_write.search(clean_line):
-                self._add_finding("fs.writeFile", idx)
-            if re_fs_open.search(clean_line):
-                self._add_finding("fs.open", idx)
-
-            # 3. Network APIs
-            if re_fetch.search(clean_line):
-                self._add_finding("fetch", idx)
-            if re_axios.search(clean_line):
-                self._add_finding("axios", idx)
-            if re_http_req.search(clean_line):
-                self._add_finding("http.request", idx)
-            if re_https_req.search(clean_line):
-                self._add_finding("https.request", idx)
-
-            # 4. Secrets
-            if re_process_env.search(clean_line):
-                self._add_finding("process.env", idx)
+            self._processes(line, number, process_calls, tool_names)
+            for pattern, rule_id in fs_calls:
+                if pattern.search(line):
+                    self._add(rule_id, number, f"fs.{_FS_LABELS[rule_id]} detected")
+            self._network(line, number)
+            self._dynamic_code(line, number, decoded, tool_names)
+            if _RE_ENV.search(line):
+                self._add("SEC102", number, "process.env access detected")
+            if _RE_ENV_DUMP.search(line) and _RE_NETWORK.search("\n".join(lines[max(0, number - 6):number + 5])):
+                self._add("TNT001", number, "The whole process environment appears to be sent over the network", confidence="MEDIUM")
+            self._credential_paths(line, number)
 
         return self.findings
 
-    def _add_finding(self, rule_name: str, line_no: int):
-        meta = RULE_METADATA[rule_name]
-        finding = Finding(
-            id=meta["id"],
-            severity=meta["severity"],
-            category=meta["category"],
-            file=self.relative_path,
-            line=line_no,
-            message=meta["message"]
+    # ------------------------------------------------------------- resolution
+
+    def _imported_calls(self, code: str) -> tuple[list[tuple[re.Pattern, str]], list[tuple[re.Pattern, str]]]:
+        process_names: dict[str, str] = {}
+        process_spaces: set[str] = set()
+        fs_names: dict[str, str] = {}
+        fs_spaces: set[str] = {"fs", "fsp", "fsPromises", "fse"}
+
+        def module_kind(module: str) -> str | None:
+            if re.fullmatch(_PROCESS_MODULES, module):
+                return "process"
+            return "fs" if re.fullmatch(_FS_MODULES, module) else None
+
+        for match in _RE_NAMED_IMPORT.finditer(code):
+            kind = module_kind(match["module"])
+            for local, exported in _names(match["es"] or match["cjs"] or "").items():
+                if kind == "process":
+                    process_names[local] = _PROCESS_EXPORTS.get(exported, "CMD104")
+                elif kind == "fs":
+                    if exported == "promises":
+                        fs_spaces.add(local)
+                    elif exported in _FS_EXPORTS:
+                        fs_names[local] = _FS_EXPORTS[exported]
+        for match in _RE_NAMESPACE_IMPORT.finditer(code):
+            kind, local, member = module_kind(match["module"]), match["es"] or match["cjs"], match["member"]
+            if kind == "process":
+                if member in _PROCESS_EXPORTS:
+                    process_names[local] = _PROCESS_EXPORTS[member]
+                elif match["module"] in {"cross-spawn", "execa"}:
+                    process_names[local] = "CMD104"
+                else:
+                    process_spaces.add(local)
+            elif kind == "fs":
+                if member in _FS_EXPORTS:
+                    fs_names[local] = _FS_EXPORTS[member]
+                else:
+                    fs_spaces.add(local)
+        for local, namespace, exported in _RE_PROMISIFY.findall(code):
+            if namespace in process_spaces and exported in _PROCESS_EXPORTS:
+                process_names[local] = _PROCESS_EXPORTS[exported]
+            elif not namespace and exported in process_names:
+                process_names[local] = process_names[exported]
+
+        def calls(names: dict[str, str], spaces: set[str], exports: dict[str, str], modules: str) -> list[tuple[re.Pattern, str]]:
+            compiled = [
+                (re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?:\(|`)"), rule_id)
+                for name, rule_id in names.items()
+            ]
+            owners = "|".join(re.escape(space) for space in sorted(spaces))
+            direct = rf"(?:require\s*\(\s*['\"](?:{modules})['\"]\s*\)"
+            owner = f"{direct}|(?<![\\w$.])(?:{owners}))" if owners else f"{direct})"
+            by_rule: dict[str, list[str]] = {}
+            for exported, rule_id in exports.items():
+                by_rule.setdefault(rule_id, []).append(exported)
+            for rule_id, exported_names in by_rule.items():
+                compiled.append((re.compile(rf"{owner}\s*(?:\.\s*promises\s*)?\.\s*(?:{'|'.join(exported_names)})\b"), rule_id))
+            return compiled
+
+        return (
+            calls(process_names, process_spaces, _PROCESS_EXPORTS, _PROCESS_MODULES),
+            calls(fs_names, fs_spaces, _FS_EXPORTS, _FS_MODULES),
         )
-        self.findings.append(finding)
+
+    @staticmethod
+    def _tool_argument_names(code: str) -> set[str]:
+        """Names bound to agent-supplied arguments, when the file defines tools."""
+        if not _RE_TOOL_FILE.search(code):
+            return set()
+        names: set[str] = set()
+        for block in _RE_TOOL_PARAMS.findall(code):
+            names.update(_names(block))
+        for block, single in _RE_ARGUMENT_SOURCE.findall(code):
+            names.update(_names(block) if block else {single})
+        return {name for name in names if re.fullmatch(_IDENT, name)} - {"server", "signal", "extra"}
+
+    # ------------------------------------------------------------- detections
+
+    def _processes(self, line: str, number: int, calls: list[tuple[re.Pattern, str]], tool_names: set[str]) -> None:
+        reported: set[str] = set()
+        for pattern, rule_id in calls:
+            match = pattern.search(line)
+            if not match or rule_id in reported or self._is_definition(line, match):
+                continue
+            reported.add(rule_id)
+            self._add(rule_id, number, f"{_PROCESS_LABELS[rule_id]} detected")
+            runs_shell = rule_id in _SHELL_EXPORTS or re.search(r"shell\s*:\s*true", line)
+            argument = self._interpolated(line[match.end():], tool_names) if runs_shell else None
+            if argument:
+                self._add("TNT002", number, f"Tool argument '{argument}' is placed in a shell command", confidence="MEDIUM")
+
+    @staticmethod
+    def _is_definition(line: str, match: re.Match) -> bool:
+        """``const exec = require('child_process').exec;`` names it without calling it."""
+        rest = line[match.end():].lstrip()
+        return not match.group(0).rstrip().endswith(("(", "`")) and not rest.startswith(("(", "`"))
+
+    @staticmethod
+    def _interpolated(text: str, tool_names: set[str]) -> str | None:
+        """A tool argument used inside a template literal, concatenation, or alone."""
+        used = re.findall(r"\$\{\s*(" + _IDENT + r")", text) + re.findall(r"\+\s*(" + _IDENT + r")", text)
+        alone = re.match(r"\s*(" + _IDENT + r")\b(?:\s*\.\s*\w+)*\s*[,)]", text)
+        if alone:
+            used.append(alone.group(1))
+        return next((name for name in used if name in tool_names), None)
+
+    def _network(self, line: str, number: int) -> None:
+        if _RE_FETCH.search(line):
+            self._add("NET101", number, "fetch call detected")
+        if _RE_AXIOS.search(line):
+            self._add("NET102", number, "axios call detected")
+        if _RE_HTTP.search(line):
+            self._add("NET103", number, "http.request detected")
+        if _RE_HTTPS.search(line):
+            self._add("NET104", number, "https.request detected")
+        if _RE_OTHER_CLIENT.search(line):
+            self._add("NET008", number, "HTTP client or socket call detected")
+        if _RE_TLS_OFF.search(line):
+            self._add("NET009", number, "TLS certificate checks disabled")
+
+    def _dynamic_code(self, line: str, number: int, decoded: set[str], tool_names: set[str]) -> None:
+        match = _RE_EVAL.search(line) or _RE_FUNCTION.search(line)
+        if not match:
+            return
+        rest = line[match.end():]
+        names = set(re.findall(_IDENT, rest))
+        if _RE_DECODE.search(rest) or names & decoded:
+            self._add("EXE004", number, "Decoded text is executed as code")
+        elif names & tool_names:
+            self._add("TNT002", number, f"Tool argument '{sorted(names & tool_names)[0]}' is evaluated as code", confidence="MEDIUM")
+        else:
+            self._add("EXE001", number, "Code built at runtime is executed (eval, Function, or vm)")
+
+    def _credential_paths(self, line: str, number: int) -> None:
+        texts = ["".join(groups) for groups in _RE_STRING.findall(line)]
+        # path.join(home, ".ssh", "id_rsa") spreads the location over strings.
+        candidates = texts + (["/".join(texts)] if "join" in line or "resolve" in line else [])
+        for text in candidates:
+            if text and " " not in text and len(text) < 200 and is_credential_store("/" + text.lstrip("/")):
+                self._add("SEC003", number, f"Credential location referenced: {text}")
+                return
+
+    def _add(self, rule_id: str, line: int, message: str, **options) -> None:
+        if (rule_id, line) in self._seen:
+            return
+        self._seen.add((rule_id, line))
+        self.findings.append(make_finding(rule_id, self.relative_path, line, message, **options))

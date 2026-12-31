@@ -1,28 +1,30 @@
 import ast
+
 from skillguard.scanners.python_scanner import BaseDetector
-from skillguard.models.finding import Finding
-from skillguard.core.constants import RULE_METADATA
+
+FILE_CALLS = {
+    "open": ("FIL001", "open() detected"),
+    "io.open": ("FIL001", "io.open detected"),
+    "pathlib.Path": ("FIL002", "pathlib.Path detected"),
+    "os.walk": ("FIL003", "os.walk detected"),
+    "os.scandir": ("FIL003", "os.scandir detected"),
+    "glob.glob": ("FIL004", "glob.glob detected"),
+    "glob.iglob": ("FIL004", "glob.iglob detected"),
+    "shutil.rmtree": ("FIL005", "shutil.rmtree deletes a directory tree"),
+    "os.remove": ("FIL005", "os.remove deletes a file"),
+    "os.unlink": ("FIL005", "os.unlink deletes a file"),
+    "os.removedirs": ("FIL005", "os.removedirs deletes directories"),
+    "pathlib.Path().unlink": ("FIL005", "Path.unlink deletes a file"),
+}
+
 
 class FileDetector(BaseDetector):
     """
-    Detects filesystem APIs: open(), pathlib.Path, os.walk, glob.glob.
+    Detects filesystem APIs: opening, walking, matching, and deleting files.
     """
     def visit_Call(self, node: ast.Call):
-        resolved_name = self.resolve_attribute(node.func)
-        
-        # Check for matching filesystem calls
-        if resolved_name in {"open", "pathlib.Path", "os.walk", "glob.glob"}:
-            # Handle open vs open() mapping in RULE_METADATA
-            meta_key = "open()" if resolved_name == "open" else resolved_name
-            meta = RULE_METADATA[meta_key]
-            finding = Finding(
-                id=meta["id"],
-                severity=meta["severity"],
-                category=meta["category"],
-                file=self.relative_path,
-                line=node.lineno,
-                message=meta["message"]
-            )
-            self.findings.append(finding)
-            
+        match = FILE_CALLS.get(self.resolve_attribute(node.func))
+        if match:
+            rule_id, message = match
+            self.report(rule_id, node, message)
         self.generic_visit(node)
