@@ -56,5 +56,26 @@ def test_trust_score_calculation():
     assert report.network_risk == 55
     assert report.container_security == 27
 
-    # Overall: average of 70, 85, 85, 55, 27 = 322 / 5 = 64.4 -> 64%
-    assert report.overall_score == 64
+    # Average of 70, 85, 85, 55, 27 = 322 / 5 = 64.4 -> 64%, but a CRITICAL
+    # finding keeps the score inside the DANGEROUS band.
+    assert report.overall_score == 39
+
+    without_critical = calculate_trust_score([f for f in findings if f.severity != "CRITICAL"])
+    # Container Security: 100 - (15 + 15 + 18) = 52 -> average 69.4
+    assert without_critical.container_security == 52
+    assert without_critical.overall_score == 69
+
+
+def test_agent_findings_are_deducted_in_full(tmp_path):
+    finding = Finding(id="AGT001", severity="HIGH", category="AGENT_INSTRUCTIONS", file="SKILL.md", line=1, message="m")
+    report = calculate_trust_score([finding], tmp_path)
+    assert report.agent_safety == 85
+    assert report.overall_score == 85
+
+
+def test_unchecked_areas_are_not_reported_as_clean(tmp_path):
+    partial = calculate_trust_score([], tmp_path, full_analysis=False)
+    assert not any("secrets" in reason for reason in partial.reasons if reason.startswith("+"))
+    assert any(reason.startswith("? Not checked") for reason in partial.reasons)
+    complete = calculate_trust_score([], tmp_path, full_analysis=True)
+    assert "+ No hardcoded secrets" in complete.reasons

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from skillguard.core.repository_discovery import IGNORE_DIRS
+from skillguard.core.repository_discovery import visible_directories
 
 # Source files beyond this size are bundles or data, and line-based patterns on
 # them get slow. They are reported as not analyzed rather than dropped silently.
@@ -43,10 +43,7 @@ def iter_files(
         return
     allowed_hidden = set(hidden_dirs)
     for directory, subdirectories, names in os.walk(root):
-        subdirectories[:] = sorted(
-            name for name in subdirectories
-            if name not in IGNORE_DIRS and (not name.startswith(".") or name in allowed_hidden)
-        )
+        subdirectories[:] = visible_directories(Path(directory), subdirectories, names, allowed_hidden)
         for name in sorted(names):
             path = Path(directory) / name
             if not matches(path):

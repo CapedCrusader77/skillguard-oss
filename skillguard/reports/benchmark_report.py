@@ -25,7 +25,7 @@ def get_verdict_pill_style(verdict: str) -> str:
         return "background-color: rgba(249, 115, 22, 0.15); color: #f97316; border: 1px solid rgba(249, 115, 22, 0.3);"
     return "background-color: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3);"
 
-def write_benchmark_report(reports: List[RepositoryReport], output_path: str = "benchmark_report.html") -> Path:
+def write_benchmark_report(reports: List[RepositoryReport], output_path: str = "benchmark_report.html", *, failed: List[tuple[str, str]] = ()) -> Path:
     path = Path(output_path).resolve()
     
     total_repos = len(reports)

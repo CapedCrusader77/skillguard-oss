@@ -102,10 +102,7 @@ def test_ollama_provider_analyze(mock_urlopen):
     assert res["trust_impact"] == -25
 
 @patch("skillguard.analysis.llm_providers.get_provider")
-@patch("skillguard.app.get_scan_targets")
-@patch("skillguard.core.repository_discovery.discover_files")
-@patch("skillguard.app.group_files_by_repository")
-def test_cli_scan_with_ai(mock_group_files, mock_discover_files, mock_get_scan_targets, mock_get_provider, tmp_path):
+def test_cli_scan_with_ai(mock_get_provider, tmp_path):
     # Prepare dummy files
     py_file = tmp_path / "main.py"
     py_file.write_text("import os\nos.system('dir')\n", encoding="utf-8")
@@ -125,11 +122,7 @@ def test_cli_scan_with_ai(mock_group_files, mock_discover_files, mock_get_scan_t
     }
     mock_get_provider.return_value = mock_provider
     
-    mock_get_scan_targets.return_value = ([py_file], {"Python": 1}, 1)
-    mock_discover_files.return_value = ([py_file], set(), set())
-    mock_group_files.return_value = {tmp_path: [py_file]}
-    
-    result = runner.invoke(app, ["scan", str(tmp_path), "--ai"])
+    result = runner.invoke(app, ["scan", str(tmp_path), "--ai", "--output", str(tmp_path / "report.json")])
     
     assert result.exit_code == 0
     assert "Claimed Purpose:" in result.stdout

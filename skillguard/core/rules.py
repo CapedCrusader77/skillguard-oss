@@ -272,9 +272,6 @@ _CATALOG: tuple[Rule, ...] = (
     Rule("COV001", "File could not be analyzed", "MEDIUM", COVERAGE,
          "The file is not valid source for its language, so its behavior is unknown. Findings elsewhere do not cover it.",
          "Review the file by hand."),
-    Rule("COV002", "Code that runs is in a directory that is not scanned", "MEDIUM", COVERAGE,
-         "The package's entry point is generated or bundled code, which is what actually runs. The readable source may not match it.",
-         "Compare the published bundle with a build made from source."),
 )
 
 RULES: dict[str, Rule] = {rule.id: rule for rule in _CATALOG}

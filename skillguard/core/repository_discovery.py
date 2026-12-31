@@ -1,4 +1,6 @@
+import json
 import os
+import re
 from pathlib import Path
 from typing import List, Dict, Set, Tuple, Optional
 
@@ -15,7 +17,6 @@ IGNORE_DIRS = {
     "coverage",
     "target",
     "out",
-    "bin",
     ".dart_tool",        # Flutter generated tool directory
     ".flutter-plugins",
 }
@@ -56,6 +57,73 @@ FLUTTER_STRUCTURAL_DIRS = {
     "linux",
 }
 
+# Build output is normally skipped because its source is scanned instead. A
+# published package often contains nothing else, so these are scanned when the
+# package's own manifest says that this is the code that runs.
+BUILD_DIRS = {"dist", "build", "out", "target"}
+
+
+def package_entry_points(data: Dict) -> List[str]:
+    """Files npm runs or loads for a package: main, module, bin, and exports."""
+    found: List[str] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, str) and re.search(r"\.[cm]?js$", value):
+            path = value.removeprefix("./")
+            if ".." not in path.split("/") and not path.startswith("/") and path not in found:
+                found.append(path)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+
+    for key in ("main", "module", "bin", "exports"):
+        collect(data.get(key))
+    return found
+
+
+def _shipped_build_dirs(directory: Path) -> Set[str]:
+    """Build directories that this package's manifest names as its entry point."""
+    try:
+        data = json.loads((directory / "package.json").read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, ValueError, RecursionError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    return {entry.split("/")[0] for entry in package_entry_points(data)} & BUILD_DIRS
+
+
+def visible_directories(directory: Path, names: List[str], filenames: List[str], hidden: Set[str] = frozenset()) -> List[str]:
+    """Sub-directories worth scanning, in a stable order."""
+    kept = {
+        name for name in names
+        if name not in IGNORE_DIRS and (not name.startswith(".") or name in hidden)
+    }
+    if "package.json" in filenames and BUILD_DIRS & set(names):
+        kept |= _shipped_build_dirs(directory) & set(names)
+    return sorted(kept)
+
+
+# Files that mark a directory as one project. Without this, a plain checkout
+# with src/ and scripts/ was split into two "repositories", and the manifests in
+# its root were never analyzed.
+PROJECT_MARKERS = {
+    "pyproject.toml",
+    "setup.py",
+    "requirements.txt",
+    "package.json",
+    "SKILL.md",
+    "server.json",
+    ".mcp.json",
+    "mcp.json",
+    "manifest.json",
+    "Dockerfile",
+}
+
+
+def is_project_root(path: Path) -> bool:
+    return any((path / marker).is_file() for marker in PROJECT_MARKERS)
+
+
 def discover_language(file_path: Path) -> str | None:
     """
     Returns the programming language of a file based on its extension,
@@ -91,6 +159,16 @@ def detect_flutter_roots(root_path: Path) -> Set[Path]:
 
     return flutter_roots
 
+def _leaves_root(path: Path, root: Path) -> bool:
+    """True for a symlink that points outside the scanned directory."""
+    if not path.is_symlink():
+        return False
+    try:
+        return not path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError):
+        return True
+
+
 def discover_files(root_path: Path) -> Tuple[List[Path], Set[Path], Set[Path]]:
     """
     Recursively discover all supported files in every nested directory.
@@ -124,15 +202,12 @@ def discover_files(root_path: Path) -> Tuple[List[Path], Set[Path], Set[Path]]:
             flutter_roots.add(current_dir)
 
         # In-place modify dirs to skip ignored directories and hidden folders
-        dirs[:] = [
-            d for d in dirs
-            if d not in IGNORE_DIRS and not d.startswith(".")
-        ]
+        dirs[:] = visible_directories(current_dir, dirs, files)
 
         for file in files:
             file_path = current_dir / file
             lang = discover_language(file_path)
-            if lang in SUPPORTED_EXTENSIONS.values():
+            if lang in SUPPORTED_EXTENSIONS.values() and not _leaves_root(file_path, resolved_root):
                 discovered_files.append(file_path)
 
     # If the root itself is a git repository (contains .git directly)
@@ -172,6 +247,8 @@ def get_scan_targets(root_path: Path) -> Tuple[List[Path], Dict[str, int], int]:
 
     # Merge all project roots (git + flutter) — each is a distinct repo
     all_project_roots = git_repos | flutter_roots
+    if not all_project_roots and is_project_root(path):
+        all_project_roots = {path}
 
     if all_project_roots:
         # Remove roots that are children of other roots (nested monorepos)
@@ -233,6 +310,8 @@ def group_files_by_repository(
     all_roots: Set[Path] = set(git_repos)
     if flutter_roots:
         all_roots |= flutter_roots
+    if not all_roots and is_project_root(root_path):
+        all_roots = {root_path}
 
     if all_roots:
         # Sort deepest first so the most specific ancestor wins

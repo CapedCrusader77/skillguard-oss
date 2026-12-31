@@ -50,7 +50,7 @@ _VOCABULARY = {
     "string", "text", "new", "current", "confirm", "reset", "forgot", "env", "required", "missing", "invalid", "default", "none",
 }
 _PLACEHOLDER = re.compile(
-    r"your|example|change[-_ ]?me|placeholder|dummy|sample|fake|mock|redacted|insert|replace|todo|<.*>|\*{3,}|\.{3,}|x{4,}|0{8,}|1234567|abcdef|\bfoo|\bbar\b|test[-_]?(?:key|token|secret|password)|not[-_]?a[-_]?real",
+    r"your|^my[-_ ]|example|change[-_ ]?me|placeholder|dummy|sample|fake|mock|redacted|insert|replace|todo|<.*>|\*{3,}|\.{3,}|x{4,}|0{8,}|1234567|abcdef|\bfoo|\bbar\b|test[-_]?(?:key|token|secret|password)|not[-_]?a[-_]?real",
     re.I,
 )
 
@@ -77,6 +77,11 @@ def is_placeholder(value: str) -> bool:
         return True
     words = [word.lower() for word in _NAME_WORDS.findall(value)]
     return bool(words) and all(word in _VOCABULARY for word in words)
+
+
+def is_wordlike(value: str) -> bool:
+    """True for plain words such as ``no-check`` or ``my-client-secret``."""
+    return bool(re.fullmatch(r"[a-z]+(?:[-_ .][a-z]+)*|[A-Z]+(?:[-_][A-Z]+)*", value))
 
 
 def is_placeholder_token(token: str, *, example_context: bool = False) -> bool:

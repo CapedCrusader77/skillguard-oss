@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import List, Set
 from pydantic import BaseModel, Field
 from skillguard.models.finding import Finding
+from skillguard.analysis.models import BehaviorProfile
 from skillguard.analysis.context_analyzer import ContextAnalyzer, ProjectContext
 from skillguard.analysis.project_profiler import ProjectProfiler, ProjectType, Capability
 
@@ -12,6 +13,7 @@ class TrustScoreReport(BaseModel):
     secrets_hygiene: int = Field(..., description="Secrets Hygiene category score")
     network_risk: int = Field(..., description="Network Risk category score")
     container_security: int = Field(..., description="Container Security category score")
+    agent_safety: int = Field(100, description="Agent Safety category score (instructions and MCP configuration)")
     top_risks: List[str] = Field(default_factory=list, description="Top risks list")
     most_common_behaviors: List[str] = Field(default_factory=list, description="Most common behaviors list")
     reasons: List[str] = Field(default_factory=list, description="Trust explanation reasons (+ / -)")
@@ -21,11 +23,27 @@ SEVERITY_DEDUCTIONS = {
     "HIGH": 15,
 }
 
-def calculate_trust_score(findings: List[Finding], repo_path: Path = None) -> TrustScoreReport:
+# A repository with a CRITICAL finding is DANGEROUS, so its score has to fall in
+# the DANGEROUS band (below 40). Averaging categories alone produced "95/100"
+# next to a DANGEROUS verdict.
+CRITICAL_SCORE_CEILING = 39
+
+
+def calculate_trust_score(
+    findings: List[Finding],
+    repo_path: Path = None,
+    *,
+    behavior: BehaviorProfile | None = None,
+    full_analysis: bool = True,
+) -> TrustScoreReport:
     """
     Calculate Trust Score starting at 100.
     Deductions are only applied for HIGH and CRITICAL findings (actual vulnerabilities)
     and unexpected capabilities for the profiled project type.
+
+    ``behavior`` avoids analyzing the repository a second time.
+    ``full_analysis`` tells whether supply-chain checks ran, so that the report
+    does not claim something is clean when nobody looked.
     """
     # 1. Determine project context and profile type
     project_context = ProjectContext.GENERIC
@@ -44,17 +62,21 @@ def calculate_trust_score(findings: List[Finding], repo_path: Path = None) -> Tr
         "Supply Chain Safety": 100,
         "Secrets Hygiene": 100,
         "Network Risk": 100,
-        "Container Security": 100
+        "Container Security": 100,
+        "Agent Safety": 100,
     }
 
     # Map finding category to trust score category
     category_map = {
         "COMMAND_EXECUTION": "Code Safety",
+        "CODE_EXECUTION": "Code Safety",
         "FILE_SYSTEM": "Code Safety",
         "SUPPLY_CHAIN": "Supply Chain Safety",
         "SECRET_ACCESS": "Secrets Hygiene",
         "NETWORK": "Network Risk",
-        "CONTAINER_SECURITY": "Container Security"
+        "CONTAINER_SECURITY": "Container Security",
+        "AGENT_INSTRUCTIONS": "Agent Safety",
+        "MCP_CONFIGURATION": "Agent Safety",
     }
 
     # Only deduct for HIGH and CRITICAL findings
@@ -93,11 +115,12 @@ def calculate_trust_score(findings: List[Finding], repo_path: Path = None) -> Tr
 
     # Evaluate active capabilities from findings & behavior analyzer
     active_capabilities: Set[Capability] = set()
-    try:
-        from skillguard.analysis.behavior_analyzer import BehaviorAnalyzer
-        behavior = BehaviorAnalyzer().analyze_behavior(repo_path or Path("."), findings)
-    except Exception:
-        behavior = None
+    if behavior is None:
+        try:
+            from skillguard.analysis.behavior_analyzer import BehaviorAnalyzer
+            behavior = BehaviorAnalyzer().analyze_behavior(repo_path or Path("."), findings)
+        except Exception:
+            behavior = None
 
     if behavior:
         if behavior.filesystem_access:
@@ -138,8 +161,13 @@ def calculate_trust_score(findings: List[Finding], repo_path: Path = None) -> Tr
     for cat in scores:
         scores[cat] = max(0, min(100, scores[cat]))
 
-    # Calculate overall average
-    overall = int(round(sum(scores.values()) / 5.0))
+    # The five code categories are averaged. Agent Safety is deducted in full:
+    # text that manipulates the model undermines every other result.
+    code_scores = [score for name, score in scores.items() if name != "Agent Safety"]
+    overall = int(round(sum(code_scores) / len(code_scores))) - (100 - scores["Agent Safety"])
+    overall = max(0, overall)
+    if any(f.severity.upper() == "CRITICAL" for f in security_findings):
+        overall = min(overall, CRITICAL_SCORE_CEILING)
 
     # Extract Top Risks (restricted to HIGH/CRITICAL)
     sorted_findings = sorted(
@@ -176,20 +204,27 @@ def calculate_trust_score(findings: List[Finding], repo_path: Path = None) -> Tr
         most_common_behaviors.append(f"{msg} ({count} occurrences)")
 
     # Generate reasons (+ / -)
+    ids = {f.id for f in findings}
     reasons = []
-    has_cmd = any(f.id in {"CMD001", "CMD002", "CMD003", "CMD004", "CMD005", "CMD101", "CMD102", "CMD103"} for f in findings)
-    has_secrets = any(f.id in {"SEC101", "GHA003"} for f in findings)
-    has_docker_crit = any(f.id in {"DKR003"} for f in findings)
-    has_workflow_crit = any(f.id in {"GHA001"} for f in findings)
 
-    if not has_cmd:
+    def explain(rule_ids: Set[str], good: str, bad: str) -> None:
+        reasons.append(f"- {bad}" if ids & rule_ids else f"+ {good}")
+
+    if any(f.category == "COMMAND_EXECUTION" for f in findings):
+        reasons.append("- Runs other programs")
+    else:
         reasons.append("+ No dangerous command execution")
-    if not has_secrets:
-        reasons.append("+ No hardcoded secrets")
-    if not has_docker_crit:
-        reasons.append("+ No suspicious Dockerfiles")
-    if not has_workflow_crit:
-        reasons.append("+ Clean workflow configurations")
+    explain({"EXE001", "EXE004"}, "No code built at runtime", "Executes code built at runtime")
+    if any(f.category in {"AGENT_INSTRUCTIONS", "MCP_CONFIGURATION"} for f in security_findings):
+        reasons.append("- Agent instructions or MCP configuration need review")
+    else:
+        reasons.append("+ No manipulative agent instructions found")
+    if full_analysis:
+        explain({"SEC101", "GHA003", "MCP003"}, "No hardcoded secrets", "Contains hardcoded secrets")
+        explain({"DKR003"}, "No suspicious Dockerfiles", "Dockerfile runs a remote script")
+        explain({"GHA001"}, "Clean workflow configurations", "Workflow runs a remote script")
+    else:
+        reasons.append("? Not checked: secrets, dependencies, containers, workflows (use --full)")
 
     for cap in sorted(list(unexpected)):
         reasons.append(f"- Unexpected capability: {cap.value}")
@@ -201,6 +236,7 @@ def calculate_trust_score(findings: List[Finding], repo_path: Path = None) -> Tr
         secrets_hygiene=scores["Secrets Hygiene"],
         network_risk=scores["Network Risk"],
         container_security=scores["Container Security"],
+        agent_safety=scores["Agent Safety"],
         top_risks=top_risks,
         most_common_behaviors=most_common_behaviors,
         reasons=reasons

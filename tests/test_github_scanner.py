@@ -1,3 +1,4 @@
+import json
 import subprocess
 import shutil
 from pathlib import Path
@@ -108,33 +109,28 @@ def test_cleanup_repository(mock_rmtree, tmp_path):
     mock_rmtree.assert_called_once()
 
 @patch("skillguard.app.clone_repository")
-@patch("skillguard.app.get_scan_targets")
-@patch("skillguard.core.repository_discovery.discover_files")
-@patch("skillguard.app.group_files_by_repository")
-def test_cli_github_scan(mock_group_files, mock_discover_files, mock_get_scan_targets, mock_clone_repository, tmp_path):
-    # Prepare mock inputs
+def test_cli_github_scan(mock_clone_repository, tmp_path):
     repo_url = "https://github.com/user/my-cool-repo"
-    
-    # Setup mock scanning targets
-    mock_file = Path("/tmp/fake_temp_dir/main.py")
-    mock_get_scan_targets.return_value = ([mock_file], {"Python": 1}, 1)
-    
-    # Setup discover_files & group_files
-    mock_discover_files.return_value = ([mock_file], set(), set())
-    mock_group_files.return_value = {Path("/tmp/fake_temp_dir"): [mock_file]}
-    
-    # We also mock write_report_json to not touch real filesystem
-    with patch("skillguard.app.write_report_json") as mock_write_json:
-        mock_write_json.return_value = Path("report.json")
-        
-        result = runner.invoke(app, ["scan", repo_url])
-        
-        assert result.exit_code == 0
-        assert "Repository Source:" in result.stdout
-        assert "GitHub" in result.stdout
-        assert "Repository URL:" in result.stdout
-        assert repo_url in result.stdout
-        assert "Repository Name:" in result.stdout
-        assert "my-cool-repo" in result.stdout
-        
-        mock_clone_repository.assert_called_once()
+
+    def clone(url, directory):
+        (Path(directory) / "main.py").write_text("print('hello')\n", encoding="utf-8")
+        return Path(directory)
+
+    mock_clone_repository.side_effect = clone
+    report_file = tmp_path / "report.json"
+
+    result = runner.invoke(app, ["scan", repo_url, "--output", str(report_file)])
+
+    assert result.exit_code == 0
+    assert "Repository Source:" in result.stdout
+    assert "GitHub" in result.stdout
+    assert "Repository URL:" in result.stdout
+    assert repo_url in result.stdout
+    assert "Repository Name:" in result.stdout
+    assert "my-cool-repo" in result.stdout
+
+    mock_clone_repository.assert_called_once()
+    # The report names the repository, not the temporary clone, which is gone
+    repository = json.loads(report_file.read_text(encoding="utf-8"))["repositories"][0]
+    assert (repository["name"], repository["path"]) == ("my-cool-repo", repo_url)
+    assert not Path(mock_clone_repository.call_args.args[1]).exists()

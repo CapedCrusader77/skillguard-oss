@@ -7,7 +7,6 @@ from typing import List
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.analyzers.popular_packages import KNOWN_TYPOSQUATS_NPM, KNOWN_TYPOSQUATS_PYPI, NPM, PYPI
 from skillguard.core.files import iter_files, read_text, relative_path
-from skillguard.core.repository_discovery import IGNORE_DIRS
 from skillguard.models.finding import Finding, make_finding
 from skillguard.scanners.shell_scanner import RE_DECODE_TO_SHELL, RE_DOWNLOAD_TO_SHELL, RE_REVERSE_SHELL
 
@@ -99,7 +98,7 @@ class DependencyAnalyzer(BaseAnalyzer):
                 continue
             rel_path = relative_path(file_path, repo_path)
             if file_path.name == "package.json":
-                self._analyze_package_json(content, file_path, rel_path, findings)
+                self._analyze_package_json(content, rel_path, findings)
             elif file_path.name == "pyproject.toml":
                 self._analyze_pyproject(content, rel_path, findings)
             elif file_path.name in _LOCKFILES:
@@ -201,7 +200,7 @@ class DependencyAnalyzer(BaseAnalyzer):
 
     # -------------------------------------------------------------------- npm
 
-    def _analyze_package_json(self, content: str, file_path: Path, rel_path: str, findings: List[Finding]) -> None:
+    def _analyze_package_json(self, content: str, rel_path: str, findings: List[Finding]) -> None:
         try:
             data = json.loads(content)
         except ValueError:
@@ -237,7 +236,6 @@ class DependencyAnalyzer(BaseAnalyzer):
             command = str(scripts.get(hook) or "").strip()
             if command:
                 self._check_script(hook, command, rel_path, _line_of(content, f'"{hook}"'), findings)
-        self._check_entry_points(data, content, file_path, rel_path, findings)
 
     @staticmethod
     def _check_script(hook: str, command: str, rel_path: str, line: int, findings: List[Finding]) -> None:
@@ -251,15 +249,6 @@ class DependencyAnalyzer(BaseAnalyzer):
         elif hook in _LIFECYCLE_SCRIPTS and not _ROUTINE_SCRIPT.match(command):
             findings.append(make_finding("DEP005", rel_path, line, f"The '{hook}' script runs at install time: {shown}"))
 
-    @staticmethod
-    def _check_entry_points(data: dict, content: str, file_path: Path, rel_path: str, findings: List[Finding]) -> None:
-        for entry in package_entry_points(data):
-            if entry.split("/")[0] in IGNORE_DIRS and (file_path.parent / entry).is_file():
-                findings.append(make_finding(
-                    "COV002", rel_path, _line_of(content, entry),
-                    f"The package runs '{entry}', which is generated code; only that file is scanned, not the rest of its directory"))
-                return
-
     def _analyze_lockfile(self, content: str, rel_path: str, findings: List[Finding]) -> None:
         names = set(re.findall(r"node_modules/((?:@[\w.-]+/)?[\w.-]+)\"", content))
         names |= set(re.findall(r"^name = \"([\w.-]+)\"", content, re.M))
@@ -271,21 +260,3 @@ class DependencyAnalyzer(BaseAnalyzer):
                 findings.append(make_finding("DEP001", rel_path, _line_of(content, name), f"Potential typosquat package '{name}' referenced in lockfile"))
             if normalized in EXCESSIVE_PERM_PACKAGES:
                 findings.append(make_finding("DEP003", rel_path, _line_of(content, name), f"Dependency with excessive permissions '{name}' referenced in lockfile"))
-
-
-def package_entry_points(data: dict) -> list[str]:
-    """Files npm runs or loads for a package: main, module, bin, and exports."""
-    found: list[str] = []
-
-    def collect(value: object) -> None:
-        if isinstance(value, str) and re.search(r"\.[cm]?js$", value):
-            path = value.removeprefix("./")
-            if ".." not in path.split("/") and not path.startswith("/") and path not in found:
-                found.append(path)
-        elif isinstance(value, dict):
-            for item in value.values():
-                collect(item)
-
-    for key in ("main", "module", "bin", "exports"):
-        collect(data.get(key))
-    return found

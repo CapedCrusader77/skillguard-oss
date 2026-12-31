@@ -11,6 +11,7 @@ from skillguard.core.credentials import (
     is_placeholder,
     is_placeholder_token,
     is_secret_name,
+    is_wordlike,
     looks_like_reference,
 )
 from skillguard.core.files import iter_files, read_text, relative_path
@@ -86,22 +87,25 @@ class SecretAnalyzer(BaseAnalyzer):
             # provider token above is still a leaked token.
             if clean.startswith(("#", "//")):
                 continue
-            name = self._secret_assignment(clean, is_env)
+            name, value = self._secret_assignment(clean, is_env)
             if name:
+                # In source code a value made of plain words is usually an
+                # option or a documentation sample; in an .env file it is not.
+                doubtful = examples or (is_wordlike(value) and not is_env)
                 findings.append(make_finding(
                     "SEC101", rel_path, number,
                     f"Hardcoded credential detected: Potential secret assignment in '{name}'",
-                    confidence="LOW" if examples else "MEDIUM",
-                    severity="MEDIUM" if examples else None,
+                    confidence="LOW" if doubtful else "MEDIUM",
+                    severity="MEDIUM" if doubtful else None,
                 ))
 
     @staticmethod
-    def _secret_assignment(line: str, is_env: bool) -> str | None:
+    def _secret_assignment(line: str, is_env: bool) -> tuple[str, str]:
         matches = list(ASSIGNMENT_PATTERN.finditer(line))
         if is_env and (env_match := ENV_LINE_PATTERN.match(line)):
             matches.append(env_match)
         for match in matches:
             value = match["value"]
             if is_secret_name(match["name"]) and not is_placeholder(value) and not looks_like_reference(value):
-                return match["name"]
-        return None
+                return match["name"], value
+        return "", ""

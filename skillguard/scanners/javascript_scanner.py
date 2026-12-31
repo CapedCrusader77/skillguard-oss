@@ -144,6 +144,19 @@ def _regex_end(source: str, start: int) -> int:
     return start + 1
 
 
+def _call_arguments(line: str, start: int, limit: int = 600) -> str:
+    """Text from ``start`` to the parenthesis that closes the current call."""
+    depth = 1 if line[start - 1:start] == "(" else 0
+    for index in range(start, min(len(line), start + limit)):
+        if line[index] == "(":
+            depth += 1
+        elif line[index] == ")":
+            depth -= 1
+            if depth <= 0:
+                return line[start:index + 1]
+    return line[start:start + limit]
+
+
 def _names(block: str) -> dict[str, str]:
     """``exec as run, spawn: go`` -> {"run": "exec", "go": "spawn"}"""
     names = {}
@@ -284,7 +297,7 @@ class JavaScriptScanner:
             reported.add(rule_id)
             self._add(rule_id, number, f"{_PROCESS_LABELS[rule_id]} detected")
             runs_shell = rule_id in _SHELL_EXPORTS or re.search(r"shell\s*:\s*true", line)
-            argument = self._interpolated(line[match.end():], tool_names) if runs_shell else None
+            argument = self._interpolated(_call_arguments(line, match.end()), tool_names) if runs_shell else None
             if argument:
                 self._add("TNT002", number, f"Tool argument '{argument}' is placed in a shell command", confidence="MEDIUM")
 
@@ -321,14 +334,22 @@ class JavaScriptScanner:
         match = _RE_EVAL.search(line) or _RE_FUNCTION.search(line)
         if not match:
             return
-        rest = line[match.end():]
+        rest = _call_arguments(line, match.end())
         names = set(re.findall(_IDENT, rest))
+        minified = len(line) > 2000
+        if minified:
+            # One-letter names are reused everywhere in a bundle, and template
+            # engines or validators inside it use Function legitimately.
+            names = {name for name in names if len(name) > 2}
         if _RE_DECODE.search(rest) or names & decoded:
             self._add("EXE004", number, "Decoded text is executed as code")
         elif names & tool_names:
             self._add("TNT002", number, f"Tool argument '{sorted(names & tool_names)[0]}' is evaluated as code", confidence="MEDIUM")
         else:
-            self._add("EXE001", number, "Code built at runtime is executed (eval, Function, or vm)")
+            self._add(
+                "EXE001", number, "Code built at runtime is executed (eval, Function, or vm)",
+                **({"severity": "MEDIUM", "confidence": "LOW"} if minified else {}),
+            )
 
     def _credential_paths(self, line: str, number: int) -> None:
         texts = ["".join(groups) for groups in _RE_STRING.findall(line)]

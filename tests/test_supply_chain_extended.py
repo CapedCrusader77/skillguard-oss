@@ -103,13 +103,6 @@ def test_npm_aliases_and_remote_dependencies(tmp_path: Path):
     assert sorted(f.id for f in findings) == ["DEP001", "DEP004", "DEP007", "DEP007"]
 
 
-def test_generated_entry_point_is_reported(tmp_path: Path):
-    (tmp_path / "dist").mkdir()
-    (tmp_path / "dist" / "index.js").write_text("x", encoding="utf-8")
-    findings = analyze(DependencyAnalyzer, tmp_path, "package.json", json.dumps({"bin": {"tool": "./dist/index.js"}}))
-    assert [f.id for f in findings] == ["COV002"]
-
-
 # --- Dockerfiles ------------------------------------------------------------
 
 def test_multiline_run_and_stages(tmp_path: Path):
@@ -195,7 +188,7 @@ def test_workflow_secret_references_are_not_secrets(tmp_path: Path):
     "# leftover: AKIA" + "Q7ZT4WMB2XKC9RVD",
     "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEpAIBAAKCAQEA" * 3,
     'KEY = "-----BEGIN PRIVATE KEY-----\\n' + "MIIEpAIBAAKCAQEA" * 3 + '"',
-    "dbPassword: 'correct-horse-battery'",
+    "dbPassword: 'correct-horse-battery-7'",
     '"client_secret": "9f8e7d6c5b4a"',
     'headers = {"Authorization": "Bearer abc123def456ghi789jkl012"}',
 ])
@@ -216,6 +209,7 @@ def test_secrets_are_found(tmp_path: Path, line: str):
     'if password == "correct-horse-battery":',
     "# password = 'correct-horse-battery'",
     'secretName: "database-credentials-prod"',
+    'client_secret="my-client-secret-value"',
     'aws = "AKIAIOSFODNN7EXAMPLE"',
     'if line.startswith("-----BEGIN RSA PRIVATE KEY-----"):',
 ])
@@ -225,6 +219,11 @@ def test_non_secrets_are_skipped(tmp_path: Path, line: str):
 
 def test_example_values_in_docs_do_not_fail_a_scan(tmp_path: Path):
     findings = analyze(SecretAnalyzer, tmp_path, "README.md", 'connect(password="correct-horse-battery")\n')
+    assert [(f.severity, f.confidence) for f in findings] == [("MEDIUM", "LOW")]
+
+
+def test_plain_words_in_code_are_only_a_hint(tmp_path: Path):
+    findings = analyze(SecretAnalyzer, tmp_path, "client.py", 'headers = {"X-Atlassian-Token": "no-check"}\n')
     assert [(f.severity, f.confidence) for f in findings] == [("MEDIUM", "LOW")]
 
 
