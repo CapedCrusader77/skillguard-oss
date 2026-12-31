@@ -21,7 +21,8 @@ A rewrite of most of the scanner, and of everything you see.
   connections are recorded with the host name that the tool asked for.
 - The sandbox starts Node.js projects, npm packages, and wheels, with the arguments their README shows. It plants fake
   credentials, and checks the tool descriptions that a server announces.
-- Shell scripts are scanned. Claude can be used for `--ai`.
+- Go, Rust, Java, Kotlin, C#, Ruby, PHP, Swift, and shell scripts are scanned.
+- Claude can be used for `--ai`.
 
 ### Changed
 
@@ -33,6 +34,7 @@ A rewrite of most of the scanner, and of everything you see.
 - Reports hide credentials, and the HTML report shows no absolute paths.
 - Promises such as "works offline" and "does not access files" are held against the code. Undocumented environment
   variables are named, and keys that belong to other programs weigh more.
+- What only the tests of a project do no longer counts against it, unless other code loads something from them.
 - An AI opinion can make a verdict stricter but no longer more lenient.
 - GitPython is no longer needed.
 

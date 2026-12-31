@@ -50,8 +50,9 @@ converter has no reason to read `~/.ssh`. SkillGuard is built around those quest
 | **Supply chain** | Names that imitate popular packages, install scripts, very new or withdrawn packages, Dockerfiles, GitHub Actions. |
 | **Claims** | Capabilities that the README, `SKILL.md`, or package description does not mention. |
 
-Python code is parsed and followed through assignments and function calls. JavaScript, TypeScript, Dart, and shell
-scripts are matched by pattern, with imports resolved for JavaScript and TypeScript.
+Python code is parsed and followed through assignments and function calls. JavaScript and TypeScript are matched by
+pattern with their imports resolved. Go, Rust, Java, Kotlin, C#, Ruby, PHP, Swift, Dart, and shell scripts are matched by
+pattern. What only the tests of a project do is listed, but does not count against the tool.
 
 `skillguard rules` lists all rules. `skillguard explain TNT002` says what one means and how to fix it.
 
