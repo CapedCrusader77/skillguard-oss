@@ -1,0 +1,48 @@
+# Changelog
+
+## 0.2.0 (unreleased)
+
+A rewrite of most of the scanner, and of everything you see.
+
+### Added
+
+- **Agent threats.** Prompt injection, poisoned tool descriptions, hidden comments, and invisible Unicode in skills,
+  tool descriptions, and agent instruction files. Risky MCP configuration, such as servers that always run the newest
+  version of a package.
+- **Data flow for Python.** Follows API keys to network requests, and tool arguments to shells and `eval`.
+- **Lasting changes.** Cron jobs, shell startup files, and services; edits to the settings of AI assistants; deleted home
+  and system folders.
+- `skillguard audit` checks the MCP servers and skills already installed on the computer.
+- `skillguard serve` is a local dashboard with a history and a comparison of scans.
+- `scan` accepts `npm:` and `pypi:` packages, archives, and GitHub branches and folders.
+- SARIF and Markdown reports, `--fail-on`, `--min-trust`, `--baseline`, `--write-baseline`, `--exclude`, `--config`,
+  and `--quiet`. New commands `rules`, `explain`, and `compare`.
+- The sandbox starts Node.js projects, npm packages, and wheels, plants fake credentials, and checks the tool
+  descriptions that a server announces.
+- Shell scripts are scanned. Claude can be used for `--ai`.
+
+### Changed
+
+- New HTML report, benchmark page, terminal output, and pull request comment.
+- A trust score always lies in the range of its verdict, and the weakest project decides when several are scanned.
+- The GitHub Action installs SkillGuard outside the scanned workspace, fails when no report was produced, and has a
+  default `trust_threshold` of 60, where "High risk" begins. It was 85.
+- `--output` and `--html-output` write their report without `--json` or `--html`.
+- Reports hide credentials, and the HTML report shows no absolute paths.
+- An AI opinion can make a verdict stricter but no longer more lenient.
+- GitPython is no longer needed.
+
+### Fixed
+
+- The sandboxed run failed for everyone who had installed SkillGuard in a virtual environment.
+- As root, dependencies were never installed in the sandbox, and the failure was not shown.
+- The sandboxed tool could read the environment variables of the calling process.
+- Reads of `~/.ssh` were removed from the runtime findings.
+- Files that could not be parsed were skipped without a word, and so counted as safe.
+- `regex.exec()` and `db.exec()` in JavaScript were reported as commands.
+- A folder or README that mentioned SkillGuard, "cli tool", or "static analysis" got a more lenient result.
+- The scan of a repository could load Python modules from it when run as a GitHub Action.
+
+## 0.1.0
+
+First release.

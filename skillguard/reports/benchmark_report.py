@@ -49,12 +49,12 @@ def render_benchmark_report(reports: list[RepositoryReport], failed: Sequence[tu
     body = [
         topbar("Benchmark"),
         '<main id="content"><div class="wrap"><section class="block"><header>'
-        f"<h1 class=\"page-title\">{plural(len(reports), 'repository', 'repositories')} compared</h1>"
+        f"<h1 class=\"page-title\">{plural(len(reports), 'project')} compared</h1>"
         f"<p>Average trust score {average} out of 100</p></header><dl class=\"facts\">{facts}</dl>{_table(ordered)}</section>",
         _failures(failed),
-        '<section class="block"><header><h2>Most serious findings</h2><p>Up to five for each repository.</p></header>'
+        '<section class="block"><header><h2>Most serious findings</h2><p>Up to five for each project.</p></header>'
         f"{''.join(_details(r) for r in ordered)}</section></div></main>",
-        footer("Scores come from static analysis unless a repository was also run."),
+        footer("Scores come from static analysis unless a project was also run."),
     ]
     return page("SkillGuard benchmark", "\n".join(part for part in body if part), script=asset("report.js"))
 
@@ -87,7 +87,7 @@ def _table(reports: list[RepositoryReport]) -> str:
         )
     heads = "".join(
         f'<th scope="col"{" class=number" if number else ""}><button type="button">{label}</button></th>'
-        for label, number in (("Repository", False), ("Verdict", False), ("Trust score", False), ("Critical", True), ("High", True), ("Main reason", False))
+        for label, number in (("Project", False), ("Verdict", False), ("Trust score", False), ("Critical", True), ("High", True), ("Main reason", False))
     )
     return (
         f'<div class="table-scroll"><table class="stack" data-sortable><thead><tr>{heads}</tr></thead>'
@@ -102,7 +102,7 @@ def _failures(failed: Sequence[tuple[str, str]]) -> str:
         f'<li><span class="tag high">{icon("high")}</span><span>{e(url)}<br><span class="muted">{e(reason)}</span></span></li>' for url, reason in failed
     )
     return (
-        f'<section class="block"><header><h2>{plural(len(failed), "repository", "repositories")} not scanned</h2>'
+        f'<section class="block"><header><h2>{plural(len(failed), "project")} not scanned</h2>'
         f"<p>These are not part of the comparison.</p></header><ul class=\"notes\">{items}</ul></section>"
     )
 

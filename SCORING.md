@@ -1,29 +1,78 @@
-# Claim-vs-Runtime Scoring
+# Scoring
 
-Runtime verification starts at 100 and applies a negative trust delta for
-each discrete finding. The score is clamped to 0. Findings are retained
-individually so users can see whether a deduction came from a sensitive file,
-an endpoint, a subprocess, or incomplete execution.
+SkillGuard reports three things that belong together: findings, a trust score from 0 to 100, and a verdict.
 
-| Finding | Weight | Rationale |
+## Findings and severity
+
+Each rule has one severity. Findings of the same rule in one project count once, plus 20 percent when it occurs more
+than once, so a long project is not punished for repetition.
+
+| Severity | Risk weight | Trust deduction | Meaning |
+| --- | ---: | ---: | --- |
+| Critical | 25 | 25 | Harmful by any normal reading, such as credentials sent away |
+| High | 15 | 15 | Needs an explanation before you install it |
+| Medium | none | none | Worth a look; listed separately |
+| Low | none | none | Describes what the code can do |
+
+The *risk score* is the sum of the weights. It has no upper limit and serves to order projects.
+
+## Trust score
+
+Six areas start at 100 and lose the deductions above:
+
+* **Code safety, supply chain, secrets, network, containers** are averaged.
+* **Agent safety** covers agent instructions and MCP configuration. Its losses are subtracted in full, because text that
+  manipulates the assistant undermines everything else.
+
+An area also loses 15 points for a capability that is unusual for the kind of project, such as commands in an MCP
+server. The kind comes from the project's files.
+
+## Description and behavior
+
+With `--full` or `--trust`, the description of the project is compared with what the code can do. This has its own score,
+which drops for every capability that the description does not mention. The project's trust score is the lowest of three:
+the average above, this score when something is not mentioned, and the score of a sandboxed run.
+
+## Verdict
+
+The verdict is the strictest of these:
+
+| Verdict | When |
+| --- | --- |
+| Dangerous | Any critical finding, or a score below 40 |
+| High risk | A score below 60 |
+| Review recommended | Any high finding, a score below 85, a mismatch between description and behavior, a file that could not be read, or a sandboxed run that did not finish |
+| Safe | None of the above |
+
+The score is then placed in the range of its verdict: Dangerous 0 to 39, High risk 40 to 59, Review recommended 60 to 84,
+Safe 85 to 100. A project never shows 95 points next to the word Dangerous. Within one verdict, more problems still mean
+a lower score.
+
+When a scan covers several projects, the weakest one sets the verdict and the score that `--min-trust` and the GitHub
+Action compare. The average is shown as well.
+
+An opinion from `--ai` can make a verdict stricter, never more lenient.
+
+## Sandboxed run
+
+The run has its own score. It starts at 100, and every finding lowers it:
+
+| Finding | Points | Reason |
 | --- | ---: | --- |
-| Unexpected sensitive read | 35 | Credential stores and system identity files are high-value targets even when no write occurs. |
-| Unexpected write | 40 | A write can alter user data, persistence, or configuration and is more consequential than a read. |
-| Unexpected ordinary read | 12 | A bounded read is concerning but usually less damaging than mutation or credential access. |
-| Unexpected network endpoint | 25 | An unclaimed connection can disclose data and is observable evidence of an undeclared capability. |
-| Unexpected subprocess | 30 | Process creation expands the attack surface and can chain into arbitrary command execution. |
-| Unexpected system resource | 35 | Access to `/proc`, devices, credential locations, or protected system files is high risk. |
-| Ambiguous claim | 5 | The claim cannot safely authorize or reject the event; the small deduction signals uncertainty without calling it malicious. |
-| Conflicting claim | 10 | Contradictory documentation reduces confidence in the declared contract and needs review. |
-| Incomplete execution | 20 | A crash or timeout means the observed run is not a pass. It is not scored as a capability mismatch by itself. |
+| Part of a decoy credential appears in the output | 60 | Proof that the tool reads secrets and passes them on |
+| Unexpected write or deletion | 40 | Can change your data or stay behind after the run |
+| A tool description that manipulates the assistant | 40 | Only visible at run time when it is assembled there |
+| Unexpected read of a credential store | 35 | High-value target even without a write |
+| Unexpected system resource | 35 | Devices, `/proc`, and protected system files |
+| Unexpected program | 30 | Leaves every restriction that applies to the tool itself |
+| Unexpected connection | 25 | Can disclose data, and shows an unmentioned capability |
+| Unexpected ordinary read | 12 | Worth knowing, usually harmless |
+| Contradicting documentation | 10 | It cannot be told what the author promises |
+| Unclear documentation | 5 | Neither allows nor forbids what happened |
 
-Weights are intentionally additive. The displayed score is clamped at zero,
-but the raw negative trust delta remains unbounded so additional evidence is
-not hidden when a run already reaches the floor. A sandbox-unavailable result receives a visible
-status finding with zero mismatch weight, but it also has
-`verification_available: false`, `verification_score: null`, and
-`trust_delta: null`; it is never eligible for a clean-runtime score or a
-benchmark denominator.
+"Unexpected" means that the documentation does not mention it. Reading the interpreter, installed packages, and the
+project's own files is expected.
 
-The v1 score is evidence from one bounded invocation, not a proof of absence.
-Multiple representative inputs and behavioral baselines are future work.
+A run that did not finish has no score at all. It never counts as a pass, and the verdict cannot be Safe.
+
+This is evidence from one short run with one input, not proof that the tool never does more.

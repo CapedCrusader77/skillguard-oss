@@ -11,3 +11,6 @@ Small, inert projects for trying SkillGuard. Hosts, tokens, and addresses are ma
 ```bash
 skillguard scan demo/samples --full --html
 ```
+
+The files `demo/sample_report.html`, `demo/sample_report.json`, `demo/sample_pr_comment.md`, and
+`demo/sample_benchmark_report.html` show the results for these projects.

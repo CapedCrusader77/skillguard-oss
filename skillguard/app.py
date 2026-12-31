@@ -401,7 +401,8 @@ def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:
     return root.model_copy(update={
         "score": report.score,
         "risk": report.risk,
-        "trust_score": report.trust_score,
+        # The verdict is that of the weakest project, so its score goes with it.
+        "trust_score": min(report.repositories, key=lambda r: r.trust_score.overall_score).trust_score,
         "permission_footprint": report.permission_footprint,
         "findings": report.findings,
         "observations": [f for r in report.repositories for f in r.observations],
