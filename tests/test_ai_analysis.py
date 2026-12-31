@@ -124,12 +124,8 @@ def test_cli_scan_with_ai(mock_get_provider, tmp_path):
     result = runner.invoke(app, ["scan", str(tmp_path), "--ai", "--output", str(tmp_path / "report.json")])
 
     assert result.exit_code == 0
-    assert "Claimed Purpose:" in result.stdout
     assert "Weather MCP Server" in result.stdout
-    assert "AI Assessment:" in result.stdout
-    assert "Filesystem access is not expected for a weather service." in result.stdout
-    assert "Command execution capability exceeds stated functionality." in result.stdout
-    assert "Trust Impact:" in result.stdout
-    assert "-25" in result.stdout
-    assert "Verdict:" in result.stdout
-    assert "REVIEW REQUIRED" in result.stdout
+    assert "REVIEW REQUIRED, trust impact -25" in result.stdout
+    shown = " ".join(result.stdout.split())
+    assert "Filesystem access is not expected for a weather service." in shown
+    assert "Command execution capability exceeds stated functionality." in shown

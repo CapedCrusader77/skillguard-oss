@@ -5,10 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import typer
-from rich import box
 from rich.console import Console
 from rich.markup import escape
-from rich.panel import Panel
+from rich.padding import Padding
 from rich.table import Table
 
 from skillguard import __version__
@@ -32,7 +31,7 @@ from skillguard.engine import (
 )
 from skillguard.models.report import Report, RepositoryReport
 from skillguard.reports import write_html_report, write_report_json
-from skillguard.reports.console_report import print_header, print_report, severity_style, verdict_style
+from skillguard.reports.console_report import counted, print_discovery, print_header, print_report, severity_style, verdict_style
 from skillguard.reports.markdown_report import write_markdown_report
 from skillguard.reports.sarif_report import write_sarif_report
 from skillguard.sources import Source, open_source
@@ -55,7 +54,7 @@ def version():
     """
     Print the version of SkillGuard.
     """
-    console.print(f"[bold cyan]SkillGuard[/bold cyan] version [bold white]{__version__}[/bold white]")
+    console.print(f"SkillGuard {__version__}", highlight=False)
 
 
 # --------------------------------------------------------------------------- scan
@@ -112,8 +111,8 @@ def scan(
         help="Run a Python or Node.js tool once in a Linux sandbox and compare what it does with what it says",
     ),
     runtime_timeout: float = typer.Option(10.0, "--runtime-timeout", min=0.1, help="Maximum runtime verification duration in seconds"),
-    output: str = typer.Option("report.json", "--output", "-o", help="Path to save the JSON report if generated", rich_help_panel="Reports"),
-    html_output: str = typer.Option("report.html", "--html-output", help="Path to save the HTML report if generated", rich_help_panel="Reports"),
+    output: str | None = typer.Option(None, "--output", "-o", metavar="PATH", help="Write the JSON report here [default: report.json]", rich_help_panel="Reports"),
+    html_output: str | None = typer.Option(None, "--html-output", metavar="PATH", help="Write the HTML report here [default: report.html]", rich_help_panel="Reports"),
     sarif: str | None = typer.Option(None, "--sarif", metavar="PATH", help="Write a SARIF report for GitHub code scanning", rich_help_panel="Reports"),
     markdown: str | None = typer.Option(None, "--markdown", metavar="PATH", help="Write a Markdown summary for pull requests", rich_help_panel="Reports"),
     fail_on: str | None = typer.Option(
@@ -151,41 +150,39 @@ def scan(
         exclude=(*settings.exclude, *(exclude or ())),
         baseline=accepted,
     )
-    asked_for_file = html_report or sarif or markdown
+    # Naming a file asks for it, with or without --json or --html.
+    html_path = html_output or ("report.html" if html_report else None)
+    asked_for_file = html_path or sarif or markdown
     outputs = Outputs(
-        json=output if json_report or not asked_for_file else None,
-        html=html_output if html_report else None,
+        json=output or ("report.json" if json_report or not asked_for_file else None),
+        html=html_path,
         sarif=sarif,
         markdown=markdown,
         new_baseline=new_baseline,
     )
 
     if not quiet:
-        print_header(console, "SKILLGUARD", "Trust but Verify for AI Agent Skills, MCP Servers, and Plugins")
+        print_header(console, path)
 
     def fetching() -> None:
         if not quiet:
-            console.print(f"[bold blue]Downloading [cyan]{escape(path)}[/cyan] into a temporary directory...[/bold blue]")
+            console.print("[dim]Downloading into a temporary folder[/dim]")
 
     try:
         with open_source(path, fetching) as source:
-            name = source.name
-            origin = source.origin
             report = _run(source, path, options, quiet)
     except ScanError as error:
         _fail(str(error))
     if report is None:
-        console.print("[yellow]WARNING: No supported files found to scan.[/yellow]")
+        console.print("[yellow]Nothing to scan: no supported files were found.[/yellow]")
         raise typer.Exit(code=0)
 
     outputs.write(report)
     if quiet:
         summary = report.portfolio_summary
         style = verdict_style(summary.verdict)
-        console.print(f"[{style}]{summary.verdict}[/{style}] trust {summary.overall_trust_score}/100, {len(report.findings)} high or critical findings")
+        console.print(f"[{style}]{summary.verdict}[/{style}] trust {summary.overall_trust_score}/100, {counted(len(report.findings), 'high or critical finding')}")
     else:
-        if name:
-            console.print(f"Repository Source:\n{origin}\n\nRepository URL:\n{escape(path)}\n\nRepository Name:\n{escape(name)}\n")
         print_report(console, report, ai=ai)
     for line in outputs.written:
         console.print(escape(line), soft_wrap=True)
@@ -208,7 +205,7 @@ def gate_failures(report: Report, fail_on: str, min_trust: int | None) -> list[s
         findings = [f for r in report.repositories for f in (*r.findings, *r.observations)]
         count = sum(1 for f in findings if severity_rank(f.severity) <= limit)
         if count:
-            failures.append(f"{count} finding(s) of severity {fail_on.upper()} or above")
+            failures.append(f"{counted(count, 'finding')} of severity {fail_on.upper()} or above")
     if min_trust is not None and summary.overall_trust_score < min_trust:
         failures.append(f"trust score {summary.overall_trust_score} is below the minimum of {min_trust}")
     return failures
@@ -219,19 +216,11 @@ def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Repor
     if not discovery.targets:
         return None
     if not quiet:
-        console.print(f"Found [bold cyan]{len(discovery.targets)}[/bold cyan] repositories")
-        console.print(f"Found [bold cyan]{discovery.total_files}[/bold cyan] source files")
-        console.print()
-        for language, count in discovery.languages.items():
-            console.print(f"{language}: [bold]{count}[/bold]")
-        console.print()
-        kind = "Full Analysis + Runtime Verification" if options.verify_runtime else "Full Analysis" if options.full else "Code AST Analysis"
-        console.print(f"[bold blue]Beginning {kind}...[/bold blue]")
-        console.print()
-    with console.status("[bold blue]Scanning...", spinner="dots") as status:
+        print_discovery(console, [target.name for target in discovery.targets], discovery.total_files, discovery.languages)
+    with console.status("Scanning", spinner="dots") as status:
         events = ScanEvents(
-            repository_started=lambda repo, index, total: status.update(f"[bold blue]Scanning repository {index}/{total}: {escape(repo)}..."),
-            warning=lambda message: console.print(f"[dim red]{escape(message)}[/]"),
+            repository_started=lambda repo, index, total: status.update(f"Scanning {escape(repo)}" + (f" ({index} of {total})" if total > 1 else "")),
+            warning=lambda message: console.print(f"[yellow]Note:[/] {escape(message)}"),
         )
         return scan_discovered(discovery, options, events, target=shown, package=source.package)
 
@@ -251,12 +240,12 @@ def audit(
     folder = Path(home).expanduser().resolve() if home else Path.home()
     if not folder.is_dir():
         _fail(f"Not a folder: {folder}")
-    print_header(console, "SKILLGUARD AUDIT", "Installed MCP servers and skills")
-    with console.status("[bold blue]Looking for AI apps...", spinner="dots") as status:
+    print_header(console, "Installed MCP servers and skills")
+    with console.status("Looking for AI apps", spinner="dots") as status:
         report, inventory = run_audit(
             folder,
             packages=packages,
-            progress=lambda message: status.update(f"[bold blue]{escape(message)}..."),
+            progress=lambda message: status.update(escape(message)),
             warning=lambda message: console.print(f"[yellow]Skipped:[/] {escape(message)}"),
         )
     if report is None:
@@ -267,14 +256,14 @@ def audit(
     outputs.write(report)
 
     if inventory.servers:
-        table = Table(box=box.ROUNDED, border_style="dim", title="Configured MCP servers", title_justify="left")
+        console.print("\n[bold]Configured MCP servers[/bold]\n")
+        table = Table(box=None, padding=(0, 3, 0, 0), pad_edge=False, header_style="dim")
         for heading in ("Server", "App", "Runs"):
-            table.add_column(heading, overflow="fold")
+            table.add_column(heading, overflow="fold", style="bold" if heading == "Server" else None)
         for server in inventory.servers:
             runs = f"{server.package.registry}: {server.package.name} {server.package.version or '(newest version)'}" if server.package else server.remote or "a program on this computer"
             table.add_row(escape(server.name), server.client, escape(runs))
-        console.print(table)
-        console.print()
+        console.print(Padding(table, (0, 2), expand=False))
     print_report(console, report)
     if not packages and any(server.package for server in inventory.servers):
         console.print("[dim]Only the configuration was checked. Add --packages to also scan the code of these servers.[/dim]")
@@ -302,9 +291,9 @@ def rules(
     ]
     if not selected:
         _fail("No rule matches. Categories: " + ", ".join(sorted(CATEGORY_LABELS.values())))
-    table = Table(box=box.ROUNDED, border_style="dim")
+    table = Table(box=None, padding=(0, 2, 0, 0), pad_edge=False, header_style="dim")
     table.add_column("Rule", style="cyan", no_wrap=True)
-    table.add_column("Severity", justify="center")
+    table.add_column("Severity", no_wrap=True)
     table.add_column("Category")
     table.add_column("What it finds")
     for rule in selected:
@@ -324,14 +313,15 @@ def explain(rule_id: str = typer.Argument(..., help="Rule ID, for example TNT002
         _fail(f"Unknown rule: {rule_id}. Run 'skillguard rules' for the full list.")
     style = severity_style(rule.severity)
     lines = [
-        f"[{style}]{rule.severity}[/{style}]  {rule.category_label}" + (f"  [dim]{rule.cwe}[/dim]" if rule.cwe else ""),
+        f"[cyan]{rule.id}[/cyan]  [bold]{escape(rule.title)}[/bold]",
+        f"[{style}] {rule.severity} [/{style}]  {rule.category_label}" + (f"  [dim]{rule.cwe}[/dim]" if rule.cwe else ""),
         "",
         escape(rule.description),
         "",
         "[bold]How to fix[/bold]",
         escape(rule.remediation),
     ]
-    console.print(Panel("\n".join(lines), title=f"[bold]{rule.id}: {escape(rule.title)}[/bold]", border_style="cyan", box=box.ROUNDED))
+    console.print(Padding("\n".join(lines), (1, 2), expand=False), highlight=False)
 
 
 # ---------------------------------------------------------------------- benchmarks
@@ -364,41 +354,40 @@ def benchmark(
     """
     from skillguard.reports.benchmark_report import write_benchmark_report
 
-    print_header(console, "SKILLGUARD BENCHMARK", "Multi-Repository Vulnerability and Trust Comparison")
+    print_header(console, "Benchmark")
     file_path = Path(repos_file).resolve()
     if not file_path.exists():
         _fail(f"File does not exist: {repos_file}")
     lines = (line.strip() for line in file_path.read_text(encoding="utf-8", errors="ignore").splitlines())
     urls = [line for line in lines if line and not line.startswith("#")]
     if not urls:
-        console.print("[yellow]WARNING: No repository URLs found in the file.[/yellow]")
+        console.print("[yellow]The file lists no projects.[/yellow]")
         raise typer.Exit(code=0)
-    console.print(f"Found [bold cyan]{len(urls)}[/bold cyan] repositories to benchmark.\n")
+    console.print(f"[dim]{counted(len(urls), 'project')}[/dim]\n", highlight=False)
 
     reports: list[RepositoryReport] = []
     failed: list[tuple[str, str]] = []
     for index, url in enumerate(urls, 1):
-        console.print(f"[bold blue]\\[{index}/{len(urls)}] Scanning repository:[/] [cyan]{escape(url)}[/cyan]")
+        console.print(f"[dim]{index} of {len(urls)}[/dim]  {escape(url)}", highlight=False, soft_wrap=True)
         try:
             result = _benchmark_one(url, ScanOptions(full=full))
         except ScanError as error:
             failed.append((url, str(error)))
-            console.print(f"  [bold red]Skipped:[/] {escape(str(error))}\n")
+            console.print(f"  [yellow]Skipped:[/] {escape(str(error))}\n")
             continue
         reports.append(result)
         style = verdict_style(result.verdict)
-        console.print(f"  [{style}]{result.verdict}[/{style}] | Trust Score: [bold]{result.trust_score.overall_score}/100[/]\n")
+        console.print(f"  [{style}] {result.verdict} [/{style}]  trust {result.trust_score.overall_score} of 100\n", highlight=False)
 
     if not reports:
-        _fail("None of the repositories could be scanned.")
+        _fail("None of the projects could be scanned.")
     try:
         report_path = write_benchmark_report(reports, output, failed=failed)
     except OSError as error:
         _fail(f"Could not write the benchmark report: {error}")
     if failed:
-        console.print(f"[yellow]{len(failed)} of {len(urls)} repositories could not be scanned; the report lists them.[/yellow]")
-    console.print("[bold green]Benchmark completed.[/]")
-    console.print(f"Report saved to: {escape(str(report_path))}", soft_wrap=True)
+        console.print(f"[yellow]{len(failed)} of {counted(len(urls), 'project')} could not be scanned; the report lists them.[/yellow]")
+    console.print(f"Benchmark report saved to: {escape(str(report_path))}", soft_wrap=True)
 
 
 def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:

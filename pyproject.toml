@@ -1,21 +1,21 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "skillguard-oss"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Trust but Verify for AI Agent Skills, MCP Servers, and Plugins"
 readme = "README.md"
 authors = [
     { name = "Amrrish", email = "admin@example.com" }
 ]
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: System Administrators",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -30,12 +30,19 @@ dependencies = [
     "pydantic>=2.7.0",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.12"]
+
 [project.urls]
 Homepage = "https://github.com/CapedCrusader77/skillguard-oss"
 Issues = "https://github.com/CapedCrusader77/skillguard-oss/issues"
+Changelog = "https://github.com/CapedCrusader77/skillguard-oss/blob/main/CHANGELOG.md"
 
 [project.scripts]
 skillguard = "skillguard.app:app"
+
+[tool.setuptools.dynamic]
+version = { attr = "skillguard.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["skillguard*"]

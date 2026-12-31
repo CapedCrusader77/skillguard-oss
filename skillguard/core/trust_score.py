@@ -111,10 +111,10 @@ def calculate_trust_score(
 
     # Evaluate active capabilities from findings & behavior analyzer
     active_capabilities: set[Capability] = set()
-    if behavior is None:
+    if behavior is None and repo_path is not None:
         try:
             from skillguard.analysis.behavior_analyzer import BehaviorAnalyzer
-            behavior = BehaviorAnalyzer().analyze_behavior(repo_path or Path("."), findings)
+            behavior = BehaviorAnalyzer().analyze_behavior(repo_path, findings)
         except Exception:
             behavior = None
 

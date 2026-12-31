@@ -98,4 +98,4 @@ def test_benchmark_cli_empty_urls_file(tmp_path: Path):
     empty_file.write_text("", encoding="utf-8")
     result = runner.invoke(app, ["benchmark", str(empty_file)])
     assert result.exit_code == 0
-    assert "No repository URLs found" in result.stdout
+    assert "lists no projects" in result.stdout

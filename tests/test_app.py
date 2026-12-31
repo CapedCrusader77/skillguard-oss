@@ -22,10 +22,10 @@ def test_cli_scan_no_findings(tmp_path: Path):
     result = runner.invoke(app, ["scan", str(safe_file), "--output", str(report_file)])
 
     assert result.exit_code == 0
-    assert "No security issues or dangerous patterns detected" in result.stdout
-    assert "Found 1 repositories" in result.stdout
-    assert "Found 1 source files" in result.stdout
-    assert "Python: 1" in result.stdout
+    assert "No high or critical findings." in result.stdout
+    assert "1 project (" in result.stdout
+    assert "1 source file" in result.stdout
+    assert "1 Python" in result.stdout
     assert report_file.exists()
 
     # Read report
@@ -56,9 +56,9 @@ def execute():
     assert result.exit_code == 0
     assert "subprocess" in result.stdout
     assert "shell" in result.stdout
-    assert "Found 1 repositories" in result.stdout
-    assert "Found 1 source files" in result.stdout
-    assert "Python: 1" in result.stdout
+    assert "1 project (" in result.stdout
+    assert "1 source file" in result.stdout
+    assert "1 Python" in result.stdout
 
     assert report_file.exists()
     with open(report_file) as f:
@@ -84,11 +84,11 @@ def test_cli_scan_multi_language(tmp_path: Path):
     result = runner.invoke(app, ["scan", str(tmp_path), "--output", str(report_file)])
 
     assert result.exit_code == 0
-    assert "Found 2 repositories" in result.stdout
-    assert "Found 3 source files" in result.stdout
-    assert "Python: 1" in result.stdout
-    assert "JavaScript: 1" in result.stdout
-    assert "TypeScript: 1" in result.stdout
+    assert "2 projects," in result.stdout
+    assert "3 source files" in result.stdout
+    assert "1 Python" in result.stdout
+    assert "1 JavaScript" in result.stdout
+    assert "1 TypeScript" in result.stdout
 
     assert report_file.exists()
     with open(report_file) as f:
@@ -134,9 +134,9 @@ def test_cli_scan_full_pipeline(tmp_path: Path):
     # Should exit with code 1 due to CRITICAL risk (OpenAI key = CRITICAL)
     assert result.exit_code == 1
 
-    assert "Found 1 repositories" in result.stdout
-    assert "Found 1 source files" in result.stdout  # script.py (others are configs/manifests)
-    assert "Trust Score" in result.stdout
+    assert "1 project (" in result.stdout
+    assert "1 source file" in result.stdout  # script.py (others are configs/manifests)
+    assert " DANGEROUS " in result.stdout and "trust" in result.stdout
 
     # Check that report files are generated
     assert json_file.exists()

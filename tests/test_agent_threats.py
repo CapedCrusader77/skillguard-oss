@@ -287,7 +287,7 @@ def test_a_skill_without_code_is_still_scanned(tmp_path: Path):
     assert [f.id for f in report.findings] == ["AGT001"]
     assert report.portfolio_summary.verdict != "SAFE"
     result = CliRunner().invoke(app, ["scan", str(tmp_path), "-o", str(tmp_path / "r.json")])
-    assert "Found 1 repositories" in result.stdout and "AGT001" in result.stdout
+    assert "1 project (" in result.stdout and "AGT001" in result.stdout
 
 
 def test_agent_checks_run_without_full(tmp_path: Path):

@@ -260,7 +260,7 @@ class TestCLIFlutterDetection:
         )
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Found 1 repositories" in result.stdout
+        assert "1 project (" in result.stdout
 
     def test_flutter_project_shows_correct_dart_count(self, tmp_path):
         make_flutter_project(
@@ -273,8 +273,8 @@ class TestCLIFlutterDetection:
         )
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Dart: 3" in result.stdout
-        assert "Found 3 source files" in result.stdout
+        assert "3 Dart" in result.stdout
+        assert "3 source files" in result.stdout
 
     def test_flutter_repo_name_is_project_dir(self, tmp_path):
         make_flutter_project(tmp_path, "gamemetrics")
@@ -290,7 +290,7 @@ class TestCLIFlutterDetection:
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
         # lib, ios, android, and test belong to the app; they are not projects.
-        assert "Found 1 repositories" in result.stdout
+        assert "1 project (" in result.stdout
 
     def test_two_flutter_projects_shows_2_repos(self, tmp_path):
         make_flutter_project(tmp_path, "app_alpha",
@@ -299,7 +299,7 @@ class TestCLIFlutterDetection:
             dart_files={"lib/main.dart": "void main() {}"})
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Found 2 repositories" in result.stdout
+        assert "2 projects," in result.stdout
 
     def test_flutter_and_python_portfolio(self, tmp_path):
         make_flutter_project(tmp_path, "mobile",
@@ -310,4 +310,4 @@ class TestCLIFlutterDetection:
         (backend / "server.dart").write_text("void main() {}", encoding="utf-8")
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Found 2 repositories" in result.stdout
+        assert "2 projects," in result.stdout

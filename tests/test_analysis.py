@@ -113,13 +113,8 @@ with open("cache.json", "w") as f:
 
     # High mismatches (score 35) should cause exit code 1
     assert result.exit_code == 1
-    assert "Claimed Purpose:" in result.stdout
-    assert "Reads forecasts from the meteorology network" in result.stdout
-    assert "Observed Behavior:" in result.stdout
-    assert "Filesystem Access" in result.stdout
-    assert "Network Access" in result.stdout
-    assert "Credential Access" in result.stdout
-    assert "Warnings:" in result.stdout
-    assert "Undeclared filesystem access" in result.stdout
-    assert "Undeclared credential access" in result.stdout
-    assert "Verdict: Behavior exceeds declared functionality" in result.stdout
+    shown = " ".join(result.stdout.split())
+    assert "Description Reads forecasts from the meteorology network" in shown
+    assert "Code uses network, files, credentials" in shown
+    assert "Not mentioned filesystem access, credential access" in shown
+    assert "Behavior exceeds declared functionality" in shown

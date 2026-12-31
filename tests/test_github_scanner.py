@@ -121,12 +121,8 @@ def test_cli_github_scan(mock_clone_repository, tmp_path):
     result = runner.invoke(app, ["scan", repo_url, "--output", str(report_file)])
 
     assert result.exit_code == 0
-    assert "Repository Source:" in result.stdout
-    assert "GitHub" in result.stdout
-    assert "Repository URL:" in result.stdout
     assert repo_url in result.stdout
-    assert "Repository Name:" in result.stdout
-    assert "my-cool-repo" in result.stdout
+    assert "1 project (my-cool-repo)" in result.stdout
 
     mock_clone_repository.assert_called_once()
     # The report names the repository, not the temporary clone, which is gone

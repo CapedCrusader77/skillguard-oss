@@ -169,8 +169,8 @@ def test_cli_scan_flutter_project(tmp_path):
     result = runner.invoke(app, ["scan", str(tmp_path)])
     assert result.exit_code == 0
     assert "Dart" in result.stdout
-    assert "Found 1 repositories" in result.stdout
-    assert "Found 2 source files" in result.stdout
+    assert "1 project (" in result.stdout
+    assert "2 source files" in result.stdout
 
 
 def test_cli_scan_mixed_polyglot_portfolio(tmp_path):
@@ -201,12 +201,12 @@ def test_cli_scan_mixed_polyglot_portfolio(tmp_path):
     result = runner.invoke(app, ["scan", str(tmp_path), "--output", str(report_file)])
 
     assert result.exit_code == 0
-    assert "Found 4 repositories" in result.stdout
-    assert "Found 4 source files" in result.stdout
-    assert "Python: 1" in result.stdout
-    assert "JavaScript: 1" in result.stdout
-    assert "TypeScript: 1" in result.stdout
-    assert "Dart: 1" in result.stdout
+    assert "4 projects," in result.stdout
+    assert "4 source files" in result.stdout
+    assert "1 Python" in result.stdout
+    assert "1 JavaScript" in result.stdout
+    assert "1 TypeScript" in result.stdout
+    assert "1 Dart" in result.stdout
 
     assert report_file.exists()
     data = json.loads(report_file.read_text(encoding="utf-8"))

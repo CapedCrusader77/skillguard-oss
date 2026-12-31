@@ -47,18 +47,24 @@ def test_trust_score_calculation():
     # Math under Phase 5:
     # 1. Code Safety: 100 - 15 (CMD001) - 15 (unexpected COMMAND) = 70%
     # 2. Supply Chain Safety: 100 - 15 (DEP001) = 85%
-    # 3. Secrets Hygiene: 100 - 15 (unexpected DATABASE) = 85%
-    # 4. Network Risk: 100 - 45 (unexpected CONTAINER, GIT, BROWSER) = 55%
+    # 3. Secrets Hygiene: nothing found = 100%
+    # 4. Network Risk: 100 - 30 (unexpected CONTAINER, GIT) = 70%
     # 5. Container Security: 100 - (25 + 15 + 15 + 18) = 27%
 
     assert report.code_safety == 70
     assert report.supply_chain_safety == 85
-    assert report.secrets_hygiene == 85
-    assert report.network_risk == 55
+    assert report.secrets_hygiene == 100
+    assert report.network_risk == 70
     assert report.container_security == 27
 
-    # Overall: average of 70, 85, 85, 55, 27 = 322 / 5 = 64.4 -> 64%
-    assert report.overall_score == 64
+    # Overall: average of 70, 85, 100, 70, 27 = 352 / 5 = 70.4 -> 70%
+    assert report.overall_score == 70
+
+
+def test_the_current_folder_does_not_affect_the_score(tmp_path, monkeypatch):
+    (tmp_path / "db.py").write_text("import sqlite3\nfrom selenium import webdriver\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert calculate_trust_score([]).overall_score == 100
 
 
 def test_agent_findings_are_deducted_in_full(tmp_path):
