@@ -51,6 +51,9 @@ _BEHAVIORS = (
 
 _DESTINATION_RULE = "NET201"
 
+# What the rows of a report with several results are called.
+_NOUNS = {"scan": ("project", "projects"), "audit": ("installed item", "installed items")}
+
 
 def write_html_report(report: Report, trust_report: TrustScoreReport | None, output_path: str = "report.html") -> Path:
     path = Path(output_path).resolve()
@@ -64,19 +67,20 @@ def render_html_report(report: Report, trust_report: TrustScoreReport | None = N
     summary = report.portfolio_summary or _summary_for(repositories[0], report)
     target = (report.metadata.target if report.metadata else "") or repositories[0].name
     several = len(repositories) > 1
+    nouns = _NOUNS["audit" if report.metadata and report.metadata.kind == "audit" else "scan"]
 
     body = [
         topbar(target, home=home, actions=actions),
-        _verdict(summary, repositories),
+        _verdict(summary, repositories, nouns),
         '<nav class="sections" aria-label="Report sections" hidden><div class="wrap"></div></nav>',
         '<main id="content"><div class="wrap">',
         _package_block(report.metadata.package) if report.metadata and report.metadata.package else "",
-        _repository_table(repositories) if several else "",
+        _repository_table(repositories, nouns) if several else "",
         *(_repository(index, repository, several) for index, repository in enumerate(repositories)),
         "</div></main>",
         footer(*_provenance(report, summary)),
     ]
-    name = f"{len(repositories)} repositories" if several else repositories[0].name
+    name = plural(len(repositories), *nouns) if several else repositories[0].name
     title = f"{VERDICT_LABELS.get(summary.verdict, summary.verdict)}: {name} | SkillGuard report"
     return page(title, "\n".join(part for part in body if part), script=asset("report.js"))
 
@@ -124,7 +128,7 @@ def _provenance(report: Report, summary: PortfolioSummary) -> list[str]:
 # ------------------------------------------------------------------------ verdict
 
 
-def _verdict(summary: PortfolioSummary, repositories: list[RepositoryReport]) -> str:
+def _verdict(summary: PortfolioSummary, repositories: list[RepositoryReport], nouns: tuple[str, str]) -> str:
     verdict = summary.verdict
     if len(repositories) == 1:
         reasons = repositories[0].verdict_reasons
@@ -138,7 +142,7 @@ def _verdict(summary: PortfolioSummary, repositories: list[RepositoryReport]) ->
             ("lowest trust score", f"average {summary.overall_trust_score}"),
         )
         reasons = [
-            f"{plural(count, 'repository', 'repositories')} rated {VERDICT_LABELS[name].lower()}"
+            f"{plural(count, *nouns)} rated {VERDICT_LABELS[name].lower()}"
             for name in reversed(VERDICT_LABELS_ORDER)
             if (count := sum(1 for r in repositories if r.verdict == name))
         ]
@@ -191,7 +195,7 @@ def _long_date(value: str) -> str:
 VERDICT_LABELS_ORDER = ("SAFE", "REVIEW RECOMMENDED", "HIGH RISK", "DANGEROUS")
 
 
-def _repository_table(repositories: list[RepositoryReport]) -> str:
+def _repository_table(repositories: list[RepositoryReport], nouns: tuple[str, str]) -> str:
     rows = []
     for index, repository in enumerate(repositories):
         serious = sum(1 for f in repository.findings)
@@ -205,10 +209,10 @@ def _repository_table(repositories: list[RepositoryReport]) -> str:
         )
     heads = "".join(
         f'<th scope="col"{" class=number" if number else ""}><button type="button">{label}</button></th>'
-        for label, number in (("Repository", False), ("Verdict", False), ("Trust", True), ("High or critical", True), ("Type", False))
+        for label, number in ((nouns[0].capitalize(), False), ("Verdict", False), ("Trust", True), ("High or critical", True), ("Type", False))
     )
     return (
-        f'<section class="block"><header><h2>{len(repositories)} repositories</h2><p>Choose one to see its findings.</p></header>'
+        f'<section class="block"><header><h2>{plural(len(repositories), *nouns)}</h2><p>Choose one to see its findings.</p></header>'
         f'<div class="table-scroll"><table class="stack" data-sortable><thead><tr>{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
     )
 

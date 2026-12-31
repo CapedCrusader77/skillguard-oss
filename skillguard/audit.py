@@ -208,7 +208,9 @@ def audit(
 
     if not results:
         return None, inventory
-    return build_report(results, files, target="Installed MCP servers and skills"), inventory
+    combined = build_report(results, files, target="Installed MCP servers and skills")
+    combined.metadata.kind = "audit"
+    return combined, inventory
 
 
 def _labelled(report: Report, kind: str) -> list[RepositoryReport]:

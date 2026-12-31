@@ -28,10 +28,10 @@ _AI_VERDICTS = {
 }
 
 PORTFOLIO_MESSAGES = {
-    DANGEROUS: "The portfolio contains dangerous repositories with severe security exploits.",
-    HIGH_RISK: "One or more repositories contain high risk findings.",
-    REVIEW: "Review recommended: Repositories exhibit unexpected capabilities or moderate risk.",
-    SAFE: "All repositories are safe and conform to expected behavior profiles.",
+    DANGEROUS: "At least one of these has critical findings and should not be used until they are resolved.",
+    HIGH_RISK: "At least one of these needs a careful review before anyone uses it.",
+    REVIEW: "Nothing here is proven harmful, but at least one of these needs a look before you trust it.",
+    SAFE: "None of these has high or critical findings.",
 }
 
 

@@ -95,6 +95,7 @@ class ScanMetadata(BaseModel):
     schema_version: str = REPORT_SCHEMA_VERSION
     tool_version: str = ""
     target: str = Field("", description="Path or URL that was scanned")
+    kind: str = Field("scan", description="'scan' for one target, 'audit' for everything installed on a computer")
     generated_at: str = Field("", description="Completion time in UTC, ISO 8601")
     duration_seconds: float = 0.0
     package: Optional[PackageInfo] = Field(None, description="Registry details when a published package was scanned")
