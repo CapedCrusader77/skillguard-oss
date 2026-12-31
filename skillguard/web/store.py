@@ -106,7 +106,7 @@ def _summarize(scan_id: str, report: Report) -> ScanEntry:
         target=report.metadata.target if report.metadata else "",
         created=created,
         verdict=report.portfolio_summary.verdict if report.portfolio_summary else report.executive_summary.verdict,
-        trust=report.portfolio_summary.overall_trust_score if report.portfolio_summary else 0,
+        trust=report.portfolio_summary.deciding_trust_score if report.portfolio_summary else 0,
         critical=sum(1 for f in report.findings if f.severity.upper() == "CRITICAL"),
         high=sum(1 for f in report.findings if f.severity.upper() == "HIGH"),
         repositories=len(report.repositories),

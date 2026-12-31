@@ -138,7 +138,7 @@ def _verdict(summary: PortfolioSummary, repositories: list[RepositoryReport], no
         # The verdict follows the weakest repository, so the scale does too. An
         # average would place a dangerous portfolio in a better band.
         scale = score_scale(
-            min(r.trust_score.overall_score for r in repositories),
+            summary.deciding_trust_score,
             ("lowest trust score", f"average {summary.overall_trust_score}"),
         )
         reasons = [

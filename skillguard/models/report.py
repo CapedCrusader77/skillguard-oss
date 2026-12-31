@@ -76,6 +76,12 @@ class PortfolioSummary(BaseModel):
     overall_risk_level: RiskLevel = Field(..., description="Overall risk level")
     verdict: str = Field(..., description="SAFE, REVIEW RECOMMENDED, HIGH RISK, or DANGEROUS")
     message: str = Field(..., description="Summary verdict message")
+    lowest_trust_score: int | None = Field(None, description="Trust score of the weakest project; missing in reports from before 0.2")
+
+    @property
+    def deciding_trust_score(self) -> int:
+        """The score that goes with the verdict, which follows the weakest project."""
+        return self.overall_trust_score if self.lowest_trust_score is None else self.lowest_trust_score
 
 class PackageInfo(BaseModel):
     """What a package registry says about a scanned package."""

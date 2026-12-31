@@ -113,7 +113,7 @@ def _print_verdict(console: Console, report: Report) -> None:
     style = verdict_style(summary.verdict)
     if only is None:
         # The verdict follows the weakest project, so the meter does too.
-        score = min(repository.trust_score.overall_score for repository in report.repositories)
+        score = summary.deciding_trust_score
         caption = f"lowest trust [bold]{score}[/bold], average {summary.overall_trust_score}"
     else:
         score = summary.overall_trust_score

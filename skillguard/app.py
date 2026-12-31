@@ -181,7 +181,7 @@ def scan(
     if quiet:
         summary = report.portfolio_summary
         style = verdict_style(summary.verdict)
-        console.print(f"[{style}]{summary.verdict}[/{style}] trust {summary.overall_trust_score}/100, {counted(len(report.findings), 'high or critical finding')}")
+        console.print(f"[{style}]{summary.verdict}[/{style}] trust {summary.deciding_trust_score}/100, {counted(len(report.findings), 'high or critical finding')}")
     else:
         print_report(console, report, ai=ai)
     for line in outputs.written:
@@ -206,8 +206,9 @@ def gate_failures(report: Report, fail_on: str, min_trust: int | None) -> list[s
         count = sum(1 for f in findings if severity_rank(f.severity) <= limit)
         if count:
             failures.append(f"{counted(count, 'finding')} of severity {fail_on.upper()} or above")
-    if min_trust is not None and summary.overall_trust_score < min_trust:
-        failures.append(f"trust score {summary.overall_trust_score} is below the minimum of {min_trust}")
+    # An average would let many harmless projects hide a dangerous one.
+    if min_trust is not None and summary.deciding_trust_score < min_trust:
+        failures.append(f"trust score {summary.deciding_trust_score} is below the minimum of {min_trust}")
     return failures
 
 

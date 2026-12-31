@@ -63,8 +63,8 @@ def compare_reports(before: Report, after: Report) -> ReportDiff:
         return sorted(findings, key=lambda f: (severity_rank(f.severity), f.file, f.line))
 
     return ReportDiff(
-        trust_before=before.portfolio_summary.overall_trust_score,
-        trust_after=after.portfolio_summary.overall_trust_score,
+        trust_before=before.portfolio_summary.deciding_trust_score,
+        trust_after=after.portfolio_summary.deciding_trust_score,
         verdict_before=before.portfolio_summary.verdict,
         verdict_after=after.portfolio_summary.verdict,
         added=ordered([f for key, f in new.items() if key not in old]),

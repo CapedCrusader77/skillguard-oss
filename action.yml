@@ -34,7 +34,7 @@ inputs:
     default: ${{ github.token }}
 outputs:
   trust_score:
-    description: 'The overall trust score of the scanned repositories'
+    description: 'Trust score (0-100) of the weakest scanned project'
     value: ${{ steps.run-scan.outputs.trust_score }}
   risk_score:
     description: 'The overall risk score of the scanned repositories'

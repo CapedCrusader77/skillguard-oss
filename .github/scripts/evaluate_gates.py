@@ -22,7 +22,10 @@ def load_summary(path: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     portfolio = report.get("portfolio_summary") or {}
-    trust = portfolio.get("overall_trust_score", (report.get("trust_score") or {}).get("overall_score"))
+    # The weakest project counts. An average would let many harmless ones hide it.
+    trust = portfolio.get("lowest_trust_score")
+    if trust is None:
+        trust = portfolio.get("overall_trust_score", (report.get("trust_score") or {}).get("overall_score"))
     if not isinstance(trust, int):
         return None
     findings = report.get("findings") or []
@@ -39,9 +42,9 @@ def gate_failures(summary: dict | None, threshold: int, fail_on_critical: bool) 
         return ["SkillGuard produced no usable report, so the scan cannot be treated as passed."]
     failures = []
     if summary["trust_score"] < threshold:
-        failures.append(f"Overall Trust Score ({summary['trust_score']}) is below threshold ({threshold}).")
+        failures.append(f"The trust score ({summary['trust_score']}) is below the threshold ({threshold}).")
     if fail_on_critical and summary["critical_count"]:
-        failures.append(f"{summary['critical_count']} critical security finding(s) were detected.")
+        failures.append(f"Critical findings: {summary['critical_count']}.")
     return failures
 
 
@@ -80,7 +83,7 @@ def main(argv: list[str]) -> int:
     for failure in failures:
         print(f"::error::Build failed: {failure}")
     if not failures:
-        print("All build gates passed successfully!")
+        print("All gates passed.")
     return 1 if failures else 0
 
 

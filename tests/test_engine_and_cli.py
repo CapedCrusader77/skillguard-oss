@@ -327,3 +327,17 @@ def test_rules_and_explain_commands():
 def test_missing_path():
     result = invoke("scan", "/definitely/not/here")
     assert result.exit_code == 1 and "does not exist" in result.stdout
+
+
+def test_harmless_projects_do_not_hide_a_weak_one(tmp_path: Path):
+    """Each folder is a project; the average is high, the weakest is not."""
+    code = dict.fromkeys("abcdefghi", "module.exports = 1;\n")
+    code["weak"] = "require('child_process').exec(process.argv[2]);\neval(process.argv[3]);\n"
+    for name, text in code.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "package.json").write_text(json.dumps({"name": name, "version": "1.0.0"}), encoding="utf-8")
+        (tmp_path / name / "index.js").write_text(text, encoding="utf-8")
+    summary = scan(tmp_path).portfolio_summary
+    assert summary.overall_trust_score > 90 > 85 > summary.lowest_trust_score
+    result = invoke("scan", tmp_path, "-q", "-o", tmp_path.parent / "r.json", "--min-trust", "85")
+    assert result.exit_code == 1 and "below the minimum of 85" in result.stdout

@@ -554,6 +554,7 @@ def build_report(repositories: list[RepositoryReport], total_files: int, *, targ
             total_repositories=len(repositories),
             total_files=total_files,
             overall_trust_score=overall_trust,
+            lowest_trust_score=min((s.overall_score for s in scores), default=overall_trust),
             overall_risk_score=overall_risk,
             overall_risk_level=get_risk_level(overall_risk),
             verdict=verdict,
