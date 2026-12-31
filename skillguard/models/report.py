@@ -65,6 +65,7 @@ class RepositoryReport(BaseModel):
     runtime_verification: Optional[RuntimeVerificationReport] = Field(None, description="Claim vs Runtime Verification Report")
     project_type: str = Field("Generic", description="Profiled project type")
     verdict: str = Field(..., description="SAFE, REVIEW RECOMMENDED, HIGH RISK, or DANGEROUS")
+    verdict_reasons: List[str] = Field(default_factory=list, description="Why the verdict is not SAFE, most important first")
 
 class PortfolioSummary(BaseModel):
     total_repositories: int = Field(..., description="Total repositories scanned")

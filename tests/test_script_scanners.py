@@ -71,6 +71,7 @@ JS_CLEAN = {
     "commented out": "// eval(code)\n/* require('child_process').exec('x')\n eval(y) */\nconst a = 1;",
     "literal eval": "eval('1 + 1');",
     "evaluate method": "page.evaluate(() => 1);\nmodel.eval(x);",
+    "method named eval": "class A {\n  eval(node) {\n    return node;\n  }\n}",
     "one named variable": "fetch(url, { headers: { Authorization: process.env.API_KEY } });",
     "prefetch": "prefetch('/a');\ncache.fetch('/b');",
     "tool argument list": """
@@ -111,8 +112,21 @@ def test_minified_bundles_finish_quickly(tmp_path: Path):
     assert time.monotonic() - started < 10
 
 
+def test_long_lines_get_a_readable_masked_snippet(tmp_path: Path):
+    token = "ghp_" + "Zx9Kq4Lm7P" * 3 + "Rt2Wv8"
+    line = "var a=1;" * 200 + f"var t='{token}';eval(code);" + "var b=2;" * 200
+    finding = next(f for f in scan(tmp_path, "bundle.js", line) if f.id == "EXE001")
+    assert "eval(code)" in finding.snippet and len(finding.snippet) < 260
+    assert token[:12] not in finding.snippet
+
+
+def test_single_letter_names_in_bundles_are_not_linked(tmp_path: Path):
+    line = "var a=atob(x);var s=require('child_process').spawn;" + "var b=2;" * 200 + "s(1);new Function(a);"
+    assert not ids(tmp_path, "bundle.js", line) & {"EXE004", "CMD102"}
+
+
 def test_oversized_files_are_reported(tmp_path: Path):
-    found = scan(tmp_path, "huge.js", "a" * (2 * 1024 * 1024 + 1))
+    found = scan(tmp_path, "huge.js", "a" * (10 * 1024 * 1024 + 1))
     assert [f.id for f in found] == ["COV001"]
 
 

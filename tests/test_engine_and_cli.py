@@ -132,6 +132,34 @@ def test_packages_that_ship_only_a_build_are_scanned(tmp_path: Path):
     assert report.repositories[0].coverage.skipped_directories == []
 
 
+def test_unreadable_code_is_never_safe(tmp_path: Path):
+    (tmp_path / "a.py").write_text("def broken(:\n", encoding="utf-8")
+    repository = scan(tmp_path).repositories[0]
+    assert repository.findings == [] and repository.verdict == "REVIEW RECOMMENDED"
+    assert repository.verdict_reasons == ["1 file could not be analyzed"]
+
+
+def test_verdict_reasons(project: Path):
+    repository = scan(project, ScanOptions(full=True)).repositories[0]
+    assert repository.verdict_reasons[0] == "1 high finding"
+    assert any("filesystem access" in reason for reason in repository.verdict_reasons)
+
+
+def test_documented_api_keys_are_declared(tmp_path: Path):
+    (tmp_path / "server.py").write_text("import os\nkey = os.environ['WEATHER_API_KEY']\nlevel = os.getenv('LOG_LEVEL')\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("Weather forecast tool\n", encoding="utf-8")
+    undocumented = scan(tmp_path, ScanOptions(trust=True)).repositories[0].evaluation_report
+    assert undocumented.mismatches == ["Undeclared credential access"]
+    (tmp_path / "README.md").write_text("Weather forecast tool\n\nSet `WEATHER_API_KEY` first.\n", encoding="utf-8")
+    assert scan(tmp_path, ScanOptions(trust=True)).repositories[0].evaluation_report.mismatches == []
+
+
+def test_plain_settings_are_not_credentials(tmp_path: Path):
+    (tmp_path / "server.py").write_text("import os\nlevel = os.getenv('LOG_LEVEL')\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("Weather forecast tool\n", encoding="utf-8")
+    assert scan(tmp_path, ScanOptions(trust=True)).repositories[0].verdict == "SAFE"
+
+
 def test_failing_checks_are_disclosed(project: Path, monkeypatch):
     from skillguard.analyzers import SecretAnalyzer
 

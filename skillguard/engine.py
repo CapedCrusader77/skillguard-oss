@@ -235,7 +235,8 @@ def _add_context(findings: list[Finding], base: Path, scope: str) -> None:
         # Redact messages as well: some quote the matched text.
         finding.message = redact(finding.message)
         if finding.snippet is None and 0 < finding.line <= len(lines):
-            snippet = redact(lines[finding.line - 1].strip())
+            # Redacting a whole minified file for each finding is very slow.
+            snippet = redact(lines[finding.line - 1].strip()[:_SNIPPET_LIMIT * 4])
             finding.snippet = snippet if len(snippet) <= _SNIPPET_LIMIT else snippet[:_SNIPPET_LIMIT - 1] + "…"
         identity = finding.compute_fingerprint(scope=scope)
         finding.fingerprint = finding.compute_fingerprint(seen[identity], scope=scope)
@@ -340,6 +341,15 @@ def scan_repository(target: RepositoryTarget, options: ScanOptions, nested_roots
         *([evaluation.trust_score] if evaluation else []),
         *([verification.verification_score] if verification and verification.verification_score is not None else []),
     ])
+    unread = sum(1 for f in findings if f.id == "COV001")
+    verdict = repository_verdict(
+        lowest,
+        risk,
+        reported,
+        ai_verdict=evaluation.ai_verdict if options.ai and evaluation else None,
+        verification_incomplete=options.verify_runtime and not (verification and verification.verification_available),
+        coverage_incomplete=bool(unread or coverage.failed_checks),
+    )
     return RepositoryReport(
         name=target.name,
         path=target.display_path,
@@ -355,14 +365,45 @@ def scan_repository(target: RepositoryTarget, options: ScanOptions, nested_roots
         evaluation_report=evaluation,
         runtime_verification=verification,
         project_type=ProjectProfiler().profile_project(root).value,
-        verdict=repository_verdict(
-            lowest,
-            risk,
-            reported,
-            ai_verdict=evaluation.ai_verdict if options.ai and evaluation else None,
-            verification_incomplete=options.verify_runtime and not (verification and verification.verification_available),
-        ),
+        verdict=verdict,
+        verdict_reasons=_verdict_reasons(verdict, reported, evaluation, verification, unread, coverage),
     )
+
+
+def _verdict_reasons(
+    verdict: str,
+    reported: list[Finding],
+    evaluation: EvaluationReport | None,
+    verification: RuntimeVerificationReport | None,
+    unread: int,
+    coverage: ScanCoverage,
+) -> list[str]:
+    """Plain sentences that explain a verdict other than SAFE."""
+    if verdict == "SAFE":
+        return []
+
+    def count(number: int, noun: str) -> str:
+        return f"{number} {noun}{'' if number == 1 else 's'}"
+
+    reasons = []
+    for severity in ("CRITICAL", "HIGH"):
+        number = sum(1 for f in reported if f.severity.upper() == severity)
+        if number:
+            reasons.append(count(number, f"{severity.lower()} finding"))
+    if evaluation and evaluation.mismatches:
+        listed = ", ".join(item.removeprefix("Undeclared ") for item in evaluation.mismatches)
+        reasons.append(f"The description does not mention: {listed}")
+    if evaluation and evaluation.ai_verdict and evaluation.ai_verdict != "SAFE":
+        reasons.append(f"The AI review says: {evaluation.ai_verdict.lower()}")
+    if verification and verification.verification_available and verification.findings:
+        reasons.append(f"Running it showed {count(len(verification.findings), 'action')} beyond its description")
+    elif verification and not verification.verification_available:
+        reasons.append(f"The runtime check did not complete: {verification.runtime_profile.error or verification.runtime_profile.status}")
+    if unread:
+        reasons.append(f"{count(unread, 'file')} could not be analyzed")
+    if coverage.failed_checks:
+        reasons.append(f"{count(len(coverage.failed_checks), 'check')} stopped with an error")
+    return reasons
 
 
 def _evaluate_claims(target: RepositoryTarget, options: ScanOptions, behavior: BehaviorProfile | None, events: ScanEvents) -> EvaluationReport | None:

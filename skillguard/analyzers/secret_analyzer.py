@@ -49,7 +49,7 @@ class SecretAnalyzer(BaseAnalyzer):
         findings: List[Finding] = []
 
         def wanted(path: Path) -> bool:
-            return path.name not in _LOCKFILES and (
+            return path.name not in _LOCKFILES and not path.name.endswith((".d.ts", ".d.mts", ".d.cts")) and (
                 path.suffix.lower() in SCAN_EXTENSIONS or path.name in SCAN_NAMES or path.name.startswith(".env")
             )
 
@@ -67,7 +67,7 @@ class SecretAnalyzer(BaseAnalyzer):
             findings.append(make_finding("SEC101", rel_path, line, "Hardcoded credential detected: private key"))
         for number, line in enumerate(content.splitlines(), 1):
             clean = line.strip()
-            if not clean or len(clean) > 5000:
+            if not clean:
                 continue
 
             provider = next((name for name, pattern in PROVIDER_PATTERNS.items()
@@ -75,7 +75,13 @@ class SecretAnalyzer(BaseAnalyzer):
             if provider == "JSON Web Token" and examples:
                 provider = None
             if provider:
-                findings.append(make_finding("SEC101", rel_path, number, f"Hardcoded credential detected: {provider}"))
+                # Google issues this format for browser keys that are public by
+                # design (Maps, Firebase), so it does not prove a leak.
+                public = provider == "Google API key" and not is_env
+                findings.append(make_finding(
+                    "SEC101", rel_path, number, f"Hardcoded credential detected: {provider}",
+                    **({"severity": "HIGH", "confidence": "MEDIUM"} if public else {}),
+                ))
                 continue
 
             bearer = BEARER_PATTERN.search(clean)
@@ -85,18 +91,23 @@ class SecretAnalyzer(BaseAnalyzer):
 
             # A commented-out assignment is usually documentation; a commented
             # provider token above is still a leaked token.
-            if clean.startswith(("#", "//")):
+            # Minified lines are skipped here: they hold thousands of unrelated
+            # short assignments.
+            if clean.startswith(("#", "//")) or len(clean) > 5000:
                 continue
             name, value = self._secret_assignment(clean, is_env)
             if name:
                 # In source code a value made of plain words is usually an
                 # option or a documentation sample; in an .env file it is not.
                 doubtful = examples or (is_wordlike(value) and not is_env)
+                # Some services issue keys that are meant to be public, and only
+                # a provider's own format proves otherwise.
+                severity = "MEDIUM" if doubtful else None if is_env else "HIGH"
                 findings.append(make_finding(
                     "SEC101", rel_path, number,
                     f"Hardcoded credential detected: Potential secret assignment in '{name}'",
                     confidence="LOW" if doubtful else "MEDIUM",
-                    severity="MEDIUM" if doubtful else None,
+                    severity=severity,
                 ))
 
     @staticmethod

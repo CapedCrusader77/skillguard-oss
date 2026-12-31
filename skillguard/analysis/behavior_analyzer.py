@@ -3,8 +3,13 @@ from pathlib import Path
 from typing import List
 from skillguard.analysis.models import BehaviorProfile
 from skillguard.models.finding import Finding
+from skillguard.core.credentials import is_secret_name
 from skillguard.core.files import read_text
 from skillguard.core.repository_discovery import get_scan_targets
+
+# Rules that only say "an environment variable is read here".
+ENVIRONMENT_RULES = {"SEC001", "SEC002", "SEC102", "SEC201"}
+
 
 class BehaviorAnalyzer:
     def analyze_behavior(self, repo_path: Path, findings: List[Finding], *, files: List[Path] | None = None) -> BehaviorProfile:
@@ -20,6 +25,10 @@ class BehaviorAnalyzer:
         credentials = False
         command_execution = False
         environment_access = False
+        variables = set()
+        other_credentials = False
+
+        re_name = re.compile(r"[A-Za-z_]\w+")
 
         # 1. Analyze findings for implicit permissions
         for f in findings:
@@ -32,8 +41,18 @@ class BehaviorAnalyzer:
             if cat == "NETWORK" or fid in {"NET201"}:
                 network = True
                 
-            if cat == "SECRET_ACCESS" or fid in {"GHA003", "SEC101", "SEC102"}:
+            if fid in ENVIRONMENT_RULES:
+                environment_access = True
+                # Reading LOG_LEVEL is configuration. Without the source line
+                # there is no telling, so that counts as credential access.
+                names = [name for name in re_name.findall(f.snippet or "") if is_secret_name(name)]
+                variables.update(name for name in names if name.isupper())
+                if names or f.snippet is None:
+                    credentials = True
+                    other_credentials |= not any(name.isupper() for name in names)
+            elif cat == "SECRET_ACCESS" or fid == "GHA003":
                 credentials = True
+                other_credentials = True
                 environment_access = True
 
             if cat == "COMMAND_EXECUTION":
@@ -50,7 +69,7 @@ class BehaviorAnalyzer:
 
         re_import = re.compile(r"^(?:import|from)\s|\brequire\s*\(|\bimport\s*\(|\bfrom\s+['\"]")
         re_db = re.compile(r"\b(sqlite3|sqlite|mysql|pg|prisma|sqlalchemy|pymongo|psycopg2|redis)\b", re.IGNORECASE)
-        re_email = re.compile(r"\b(smtplib|email|nodemailer|sendgrid|mailchimp)\b", re.IGNORECASE)
+        re_email = re.compile(r"\b(smtplib|imaplib|aiosmtplib|nodemailer|sendgrid|mailchimp|resend|mailgun)\b", re.IGNORECASE)
         re_browser = re.compile(r"\b(playwright|puppeteer|selenium|browser_use|webdriver|browser_cookie3)\b", re.IGNORECASE)
         re_cmd = re.compile(r"\b(subprocess|os\.system|child_process|execSync|spawn|exec|sh|pexpect)\b", re.IGNORECASE)
         re_env = re.compile(r"\b(process\.env|os\.environ|os\.getenv|getenv|dotenv)\b", re.IGNORECASE)
@@ -106,5 +125,7 @@ class BehaviorAnalyzer:
             browser_automation=browser,
             credential_access=credentials,
             command_execution=command_execution,
-            environment_access=environment_access or credentials
+            environment_access=environment_access or credentials,
+            credential_variables=sorted(variables),
+            only_reads_variables=credentials and not other_credentials,
         )

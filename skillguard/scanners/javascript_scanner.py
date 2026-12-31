@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 from typing import List
 
+from skillguard.core.credentials import excerpt_around
 from skillguard.core.files import relative_path
 from skillguard.core.sensitive_paths import is_credential_store
 from skillguard.models.finding import Finding, make_finding
@@ -181,6 +182,8 @@ class JavaScriptScanner:
         self.relative_path = relative_path(file_path, project_root).replace("\\", "/")
         self.findings: List[Finding] = []
         self._seen: set[tuple[str, int]] = set()
+        self._line = ""
+        self.minified = False
 
     def scan(self) -> List[Finding]:
         try:
@@ -189,18 +192,23 @@ class JavaScriptScanner:
             return [make_finding("COV001", self.relative_path, 1, f"File could not be read: {error.strerror or error}")]
 
         code = strip_comments(content)
-        process_calls, fs_calls = self._imported_calls(code)
-        decoded = set(_RE_DECODED_NAME.findall(code))
-        tool_names = self._tool_argument_names(code)
-
         lines = code.splitlines()
+        # Bundlers reuse one- and two-letter names for unrelated things, so
+        # tracking those by name would connect code that has nothing in common.
+        self.minified = any(len(line) > 1000 for line in lines)
+        process_calls, fs_calls = self._imported_calls(code)
+        decoded = self._usable(_RE_DECODED_NAME.findall(code))
+        tool_names = self._usable(self._tool_argument_names(code))
+
         for number, line in enumerate(lines, 1):
             if not line.strip():
                 continue
+            self._line = line
             self._processes(line, number, process_calls, tool_names)
             for pattern, rule_id in fs_calls:
-                if pattern.search(line):
-                    self._add(rule_id, number, f"fs.{_FS_LABELS[rule_id]} detected")
+                found = pattern.search(line)
+                if found:
+                    self._add(rule_id, number, f"fs.{_FS_LABELS[rule_id]} detected", at=found.start())
             self._network(line, number)
             self._dynamic_code(line, number, decoded, tool_names)
             if _RE_ENV.search(line):
@@ -210,6 +218,9 @@ class JavaScriptScanner:
             self._credential_paths(line, number)
 
         return self.findings
+
+    def _usable(self, names) -> set[str]:
+        return {name for name in names if not self.minified or len(name) > 2}
 
     # ------------------------------------------------------------- resolution
 
@@ -257,7 +268,7 @@ class JavaScriptScanner:
         def calls(names: dict[str, str], spaces: set[str], exports: dict[str, str], modules: str) -> list[tuple[re.Pattern, str]]:
             compiled = [
                 (re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?:\(|`)"), rule_id)
-                for name, rule_id in names.items()
+                for name, rule_id in names.items() if name in self._usable(names)
             ]
             owners = "|".join(re.escape(space) for space in sorted(spaces))
             direct = rf"(?:require\s*\(\s*['\"](?:{modules})['\"]\s*\)"
@@ -295,7 +306,7 @@ class JavaScriptScanner:
             if not match or rule_id in reported or self._is_definition(line, match):
                 continue
             reported.add(rule_id)
-            self._add(rule_id, number, f"{_PROCESS_LABELS[rule_id]} detected")
+            self._add(rule_id, number, f"{_PROCESS_LABELS[rule_id]} detected", at=match.start())
             runs_shell = rule_id in _SHELL_EXPORTS or re.search(r"shell\s*:\s*true", line)
             argument = self._interpolated(_call_arguments(line, match.end()), tool_names) if runs_shell else None
             if argument:
@@ -317,38 +328,36 @@ class JavaScriptScanner:
         return next((name for name in used if name in tool_names), None)
 
     def _network(self, line: str, number: int) -> None:
-        if _RE_FETCH.search(line):
-            self._add("NET101", number, "fetch call detected")
-        if _RE_AXIOS.search(line):
-            self._add("NET102", number, "axios call detected")
-        if _RE_HTTP.search(line):
-            self._add("NET103", number, "http.request detected")
-        if _RE_HTTPS.search(line):
-            self._add("NET104", number, "https.request detected")
-        if _RE_OTHER_CLIENT.search(line):
-            self._add("NET008", number, "HTTP client or socket call detected")
-        if _RE_TLS_OFF.search(line):
-            self._add("NET009", number, "TLS certificate checks disabled")
+        for pattern, rule_id, message in (
+            (_RE_FETCH, "NET101", "fetch call detected"),
+            (_RE_AXIOS, "NET102", "axios call detected"),
+            (_RE_HTTP, "NET103", "http.request detected"),
+            (_RE_HTTPS, "NET104", "https.request detected"),
+            (_RE_OTHER_CLIENT, "NET008", "HTTP client or socket call detected"),
+            (_RE_TLS_OFF, "NET009", "TLS certificate checks disabled"),
+        ):
+            found = pattern.search(line)
+            if found:
+                self._add(rule_id, number, message, at=found.start())
 
     def _dynamic_code(self, line: str, number: int, decoded: set[str], tool_names: set[str]) -> None:
         match = _RE_EVAL.search(line) or _RE_FUNCTION.search(line)
         if not match:
             return
         rest = _call_arguments(line, match.end())
+        if match.re is _RE_EVAL and line[match.end() + len(rest):].lstrip().startswith("{"):
+            return  # a method named eval is being defined: eval(node) { ... }
         names = set(re.findall(_IDENT, rest))
-        minified = len(line) > 2000
-        if minified:
-            # One-letter names are reused everywhere in a bundle, and template
-            # engines or validators inside it use Function legitimately.
-            names = {name for name in names if len(name) > 2}
         if _RE_DECODE.search(rest) or names & decoded:
-            self._add("EXE004", number, "Decoded text is executed as code")
+            self._add("EXE004", number, "Decoded text is executed as code", at=match.start())
         elif names & tool_names:
-            self._add("TNT002", number, f"Tool argument '{sorted(names & tool_names)[0]}' is evaluated as code", confidence="MEDIUM")
+            self._add("TNT002", number, f"Tool argument '{sorted(names & tool_names)[0]}' is evaluated as code", at=match.start(), confidence="MEDIUM")
         else:
+            # Template engines and validators inside a bundle use Function
+            # legitimately, so there it is only worth a look.
             self._add(
-                "EXE001", number, "Code built at runtime is executed (eval, Function, or vm)",
-                **({"severity": "MEDIUM", "confidence": "LOW"} if minified else {}),
+                "EXE001", number, "Code built at runtime is executed (eval, Function, or vm)", at=match.start(),
+                **({"severity": "MEDIUM", "confidence": "LOW"} if self.minified else {}),
             )
 
     def _credential_paths(self, line: str, number: int) -> None:
@@ -360,8 +369,11 @@ class JavaScriptScanner:
                 self._add("SEC003", number, f"Credential location referenced: {text}")
                 return
 
-    def _add(self, rule_id: str, line: int, message: str, **options) -> None:
+    def _add(self, rule_id: str, line: int, message: str, *, at: int = 0, **options) -> None:
         if (rule_id, line) in self._seen:
             return
         self._seen.add((rule_id, line))
-        self.findings.append(make_finding(rule_id, self.relative_path, line, message, **options))
+        finding = make_finding(rule_id, self.relative_path, line, message, **options)
+        if len(self._line) > 400:
+            finding.snippet = excerpt_around(self._line, at)
+        self.findings.append(finding)

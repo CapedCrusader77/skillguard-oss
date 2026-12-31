@@ -44,6 +44,7 @@ def repository_verdict(
     *,
     ai_verdict: str | None = None,
     verification_incomplete: bool = False,
+    coverage_incomplete: bool = False,
 ) -> str:
     """Decide the verdict for one repository.
 
@@ -56,7 +57,8 @@ def repository_verdict(
         verdict = DANGEROUS
     elif trust < 60:
         verdict = HIGH_RISK
-    elif verification_incomplete:
+    elif verification_incomplete or coverage_incomplete:
+        # Code that nobody looked at has not been shown to be safe.
         verdict = REVIEW
     elif trust >= 85 and risk == RiskLevel.LOW and "HIGH" not in severities:
         verdict = SAFE

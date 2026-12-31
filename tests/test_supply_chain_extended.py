@@ -233,8 +233,8 @@ def test_leaked_provider_tokens_in_docs_still_fail(tmp_path: Path):
 
 
 def test_secret_names():
-    assert all(map(is_secret_name, ("DB_PASSWORD", "apiKey", "clientSecret", "github_token2", "PRIVATE_KEY", "pass")))
-    assert not any(map(is_secret_name, ("token_type", "tokenizer", "bypass", "compass", "secretName", "primary_key", "key", "password_hash")))
+    assert all(map(is_secret_name, ("DB_PASSWORD", "apiKey", "clientSecret", "github_token2", "PRIVATE_KEY", "DB_PASS")))
+    assert not any(map(is_secret_name, ("token_type", "tokenizer", "pass", "bypass", "compass", "secretName", "primary_key", "key", "password_hash")))
 
 
 def test_redaction_removes_values():

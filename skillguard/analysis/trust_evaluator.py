@@ -35,9 +35,17 @@ class TrustEvaluator:
             mismatches.append("Undeclared filesystem access")
             deductions += 30
 
-        if behavior.credential_access and "credential_access" not in expected:
+        # An API client that documents WEATHER_API_KEY has declared that it uses it.
+        documented = behavior.only_reads_variables and bool(behavior.credential_variables) and (
+            set(behavior.credential_variables) <= set(claims.documented_variables)
+        )
+        if behavior.credential_access and "credential_access" not in expected and not documented:
             mismatches.append("Undeclared credential access")
             deductions += 30
+
+        if behavior.command_execution and claims.declares_commands is False:
+            mismatches.append("Undeclared command execution")
+            deductions += 25
 
         if behavior.browser_automation and "browser_automation" not in expected:
             mismatches.append("Undeclared browser automation")

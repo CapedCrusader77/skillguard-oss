@@ -13,9 +13,10 @@ from typing import Callable, Iterable, Iterator
 
 from skillguard.core.repository_discovery import visible_directories
 
-# Source files beyond this size are bundles or data, and line-based patterns on
-# them get slow. They are reported as not analyzed rather than dropped silently.
-MAX_FILE_BYTES = 2 * 1024 * 1024
+# Large enough for the single-file bundles that MCP servers publish (a 4 MB
+# bundle takes about three seconds). Anything beyond is reported as not analyzed
+# rather than dropped silently.
+MAX_FILE_BYTES = 10 * 1024 * 1024
 
 
 def is_inside(path: Path, root: Path) -> bool:

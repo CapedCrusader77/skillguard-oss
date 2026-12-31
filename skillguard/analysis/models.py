@@ -23,6 +23,8 @@ class ClaimedCategory(str, Enum):
 class ProjectClaims(BaseModel):
     claimed_purpose: str = Field(..., description="The main description or purpose of the project")
     categories: List[ClaimedCategory] = Field(default_factory=list, description="Extracted category classifications")
+    documented_variables: List[str] = Field(default_factory=list, description="Environment variable names found in the documentation")
+    declares_commands: Optional[bool] = Field(None, description="Whether the documentation says that the project runs programs; None when unknown")
 
 class BehaviorProfile(BaseModel):
     filesystem_access: bool = Field(False, description="Project reads/writes to local files or walks directory structures")
@@ -33,6 +35,8 @@ class BehaviorProfile(BaseModel):
     credential_access: bool = Field(False, description="Project fetches API tokens, process.env variables, or displays API credentials")
     command_execution: bool = Field(False, description="Project executes shell or system commands")
     environment_access: bool = Field(False, description="Project accesses environment variables or credentials")
+    credential_variables: List[str] = Field(default_factory=list, description="Names of the secret environment variables that are read")
+    only_reads_variables: bool = Field(False, description="Credential access consists solely of the variables listed above")
 
 
 class ClaimState(str, Enum):

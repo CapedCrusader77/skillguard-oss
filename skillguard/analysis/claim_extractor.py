@@ -7,6 +7,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Iterable, List, Set
 
+from skillguard.core.files import read_text
 from skillguard.analysis.models import (
     AccessMode,
     ClaimEvidence,
@@ -48,6 +49,41 @@ _FILE_DENIAL_RE = re.compile(
 )
 
 
+_COMMAND_CLAIM_RE = re.compile(
+    r"\b(?:shell|terminal|command[- ]line|commands?|subprocess|execut(?:e|es|ing)\s+(?:code|scripts?|programs?)|runs?\s+(?:code|scripts?|programs?)|CLI|git|docker|ffmpeg|compiler?)\b",
+    re.I,
+)
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
+
+
+def _frontmatter_description(text: str) -> str:
+    """The ``description`` of a SKILL.md, including folded multi-line values."""
+    block = _FRONTMATTER_RE.match(text)
+    found = re.search(r"^description:\s*(.*(?:\n[ \t]+\S.*)*)", block.group(1), re.M) if block else None
+    if not found:
+        return ""
+    value = " ".join(found.group(1).split())
+    return re.sub(r"^[>|][+-]?\s*", "", value).strip().strip("'\"")
+
+
+def _first_sentence(content: str) -> str:
+    """First line of prose, past the title, badges, images, and markup."""
+    content = _FRONTMATTER_RE.sub("", content, count=1)
+    fenced = False
+    for line in content.splitlines():
+        clean = line.strip()
+        if clean.startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced or not clean or clean.startswith(("#", "=", "-", "|", "<", "[!", "![", "[![")):
+            continue
+        clean = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", clean.lstrip("> "))
+        clean = re.sub(r"[*_`]{1,3}(\S(?:.*?\S)?)[*_`]{1,3}", r"\1", clean).strip()
+        if clean:
+            return clean if len(clean) <= 400 else clean[:399] + "…"
+    return ""
+
+
 class BaseClaimExtractor:
     def extract_claims(self, repo_path: Path) -> ProjectClaims:
         raise NotImplementedError()
@@ -61,7 +97,32 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
 
     def extract_claims(self, repo_path: Path) -> ProjectClaims:
         profile = self.extract_profile(repo_path)
-        return ProjectClaims(claimed_purpose=profile.claimed_purpose, categories=profile.categories)
+        return ProjectClaims(
+            claimed_purpose=profile.claimed_purpose,
+            categories=profile.categories,
+            documented_variables=self._documented_variables(repo_path),
+            declares_commands=any(
+                _COMMAND_CLAIM_RE.search(item) for item in (profile.claimed_purpose, self._documentation(repo_path))
+            ),
+        )
+
+    @staticmethod
+    def _documentation(repo_path: Path) -> str:
+        """README and SKILL.md prose without code blocks, whose install commands say nothing about the tool."""
+        root = repo_path.parent if repo_path.is_file() else repo_path
+        texts = (read_text(root / name) or "" for name in ("README.md", "readme.md", "README.txt", "SKILL.md"))
+        return re.sub(r"```.*?```|`[^`\n]*`", " ", "\n".join(texts), flags=re.S)
+
+    @staticmethod
+    def _documented_variables(repo_path: Path) -> list[str]:
+        """Upper-case names in user-facing documentation, such as WEATHER_API_KEY."""
+        root = repo_path.parent if repo_path.is_file() else repo_path
+        names: set[str] = set()
+        for name in ("README.md", "README.txt", "readme.md", "README.rst", "SKILL.md", "server.json", "manifest.json", "smithery.yaml", ".env.example"):
+            text = read_text(root / name)
+            if text:
+                names.update(re.findall(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", text))
+        return sorted(names)
 
     def extract_profile(self, repo_path: Path) -> ClaimProfile:
         target = Path(repo_path).resolve()
@@ -96,6 +157,23 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
                     add_text("manifest", pyproject, str(desc))
             except Exception as exc:
                 warnings.append(f"Could not parse {pyproject.name}: {exc}")
+
+        skill = root_dir / "SKILL.md"
+        if skill.is_file():
+            text = read_text(skill) or ""
+            description = _frontmatter_description(text)
+            if description:
+                add_text("manifest", skill, description)
+            add_text("skill", skill, text)
+
+        server_json = root_dir / "server.json"
+        if server_json.is_file():
+            try:
+                data = json.loads(read_text(server_json) or "")
+                if isinstance(data, dict) and isinstance(data.get("description"), str):
+                    add_text("manifest", server_json, data["description"])
+            except ValueError as exc:
+                warnings.append(f"Could not parse {server_json.name}: {exc}")
 
         pubspec = root_dir / "pubspec.yaml"
         if pubspec.exists():
@@ -177,10 +255,9 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
             if source_type == "manifest" and content.strip():
                 return content.strip()
         for _, _, content in sources:
-            for line in content.splitlines():
-                clean = line.strip()
-                if clean and not clean.startswith(("#", "=", "-", "```")):
-                    return clean
+            purpose = _first_sentence(content)
+            if purpose:
+                return purpose
         return ""
 
     @staticmethod

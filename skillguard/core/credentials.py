@@ -66,6 +66,8 @@ def is_secret_name(name: str) -> bool:
         words.pop()
     if not words:
         return False
+    if words == ["pass"]:
+        return False  # as in {pass: 12, fail: 0}
     if words[-1] in _SECRET_LAST_WORDS:
         return True
     return words[-1] == "key" and len(words) > 1 and words[-2] in _SECRET_KEY_PREFIXES
@@ -122,3 +124,16 @@ def redact(text: str) -> str:
 
     text = ASSIGNMENT_PATTERN.sub(assignment, text)
     return ENV_LINE_PATTERN.sub(assignment, text)
+
+
+def excerpt_around(line: str, position: int, before: int = 60, after: int = 150) -> str:
+    """A redacted piece of a very long line, centered on a match.
+
+    Each side is redacted on a wider window and then cut, so that a credential
+    at the edge is masked rather than shown in part.
+    """
+    left = redact(line[max(0, position - before - 400):position])[-before:]
+    right = redact(line[position:position + after + 400])[:after]
+    prefix = "…" if position > before else ""
+    suffix = "…" if len(line) - position > after else ""
+    return f"{prefix}{left.lstrip()}{right.rstrip()}{suffix}"

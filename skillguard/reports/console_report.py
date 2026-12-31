@@ -69,6 +69,8 @@ def _print_summary(console: Console, report: Report) -> None:
     if len(report.repositories) == 1:
         only = report.repositories[0]
         lines.append(f"Repository: [bold]{escape(only.name)}[/bold] ({only.project_type})")
+        if only.verdict_reasons:
+            lines += ["", "Why:", *(f"  • {escape(reason)}" for reason in only.verdict_reasons), ""]
     lines += [
         f"Total Repositories: [bold cyan]{summary.total_repositories}[/bold cyan]",
         f"Total Source Files: [bold cyan]{summary.total_files}[/bold cyan]",
