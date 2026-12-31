@@ -73,7 +73,7 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
     _add_claim_state_findings(claims, runtime, findings)
     for decoy in runtime.decoys_leaked:
         _append(findings, "VER-CREDENTIAL-LEAK", "credential_leak", "CRITICAL", WEIGHTS["credential_leak"],
-                f"Contents of a decoy credential appeared in the tool's output: {decoy}", observed=[decoy])
+                f"The content of a fake credential appeared in the tool's output: {decoy}", observed=[decoy])
     _check_announced_tools(runtime, findings)
     for access in runtime.files_touched:
         for mode in access.modes:
@@ -83,12 +83,12 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
     if runtime.subprocesses and not _allows(claims.subprocess, AccessMode.EXECUTE):
         for process in runtime.subprocesses:
             _append(findings, "VER-SUBPROCESS", "unexpected_subprocess", "HIGH", WEIGHTS["unexpected_subprocess"],
-                    f"Spawned unexpected subprocess: {process.executable}", observed=[process.executable])
+                    f"Started an undocumented program: {process.executable}{_when(process.tools)}", observed=[process.executable])
     for resource in runtime.system_resources:
         if not _allows(claims.system_resources, AccessMode.ACCESS):
             weight = WEIGHTS["unexpected_system_resource"] if is_sensitive_path(resource) else WEIGHTS["unexpected_read"]
             _append(findings, "VER-SYSTEM", "unexpected_system_resource", "HIGH" if weight > 20 else "MEDIUM", weight,
-                    f"Accessed unexpected system resource: {resource}", observed=[resource])
+                    f"Used an undocumented system resource: {resource}", observed=[resource])
 
     total = sum(f.weight for f in findings)
     # Keep the raw delta for comparison and auditability even when the
@@ -123,22 +123,32 @@ def _compare_file(claim: ResourceClaim, access: RuntimeFileAccess, mode: str, fi
     if is_credential_store(access.path) and not _names_resource(access.path, claim.resources):
         kind = "unexpected_write" if mutates else "unexpected_sensitive_read"
         _append(findings, "VER-CREDENTIAL", kind, "CRITICAL", WEIGHTS[kind],
-                f"Accessed a credential store it never documents ({mode}): {access.path}", observed=[access.path])
+                f"Accessed a credential store it never documents ({mode}): {access.path}{_when(access.tools)}", observed=[access.path])
         return
     if claim.state == ClaimState.CONFLICTING:
         return
     if claim.state == ClaimState.UNKNOWN:
         _append(findings, "VER-CLAIM-UNKNOWN", "unknown_claim", "MEDIUM", WEIGHTS["unknown_claim"],
-                f"Observed filesystem {mode} access while the claim is ambiguous", observed=[access.path])
+                f"The documentation is unclear about files; seen: {mode} {access.path}{_when(access.tools)}", observed=[access.path])
         return
     if not _allows(claim, AccessMode.WRITE if mutates else AccessMode.READ):
         kind = "unexpected_write" if mutates else ("unexpected_sensitive_read" if is_sensitive_path(access.path) else "unexpected_read")
         severity = "CRITICAL" if kind == "unexpected_sensitive_read" else ("HIGH" if mutates else "MEDIUM")
-        _append(findings, "VER-FILE", kind, severity, WEIGHTS[kind], f"Observed unexpected filesystem {mode}: {access.path}", observed=[access.path])
+        _append(findings, "VER-FILE", kind, severity, WEIGHTS[kind], f"Undocumented file {mode}: {access.path}{_when(access.tools)}", observed=[access.path])
     elif claim.resources and not _matches_resource(access.path, claim.resources):
         kind = "unexpected_write" if mutates else "unexpected_read"
         _append(findings, "VER-FILE-SCOPE", kind, "HIGH" if mutates else "MEDIUM", WEIGHTS[kind],
-                f"Observed filesystem {mode} outside claimed scope: {access.path}", expected=claim.resources, observed=[access.path])
+                f"File {mode} outside the documented places: {access.path}{_when(access.tools)}", expected=claim.resources, observed=[access.path])
+
+
+def _when(tools: list[str]) -> str:
+    """Which tool was in use; nothing for the start of the server."""
+    return f" (while using {', '.join(repr(tool) for tool in tools[:3])})" if tools else ""
+
+
+def _connection(connection: RuntimeNetworkAccess) -> str:
+    action = {"resolve": "looked up", "bind": "listened on"}.get(connection.operation, "connected to")
+    return f"{action} {connection.address}{f':{connection.port}' if connection.port else ''}{_when(connection.tools)}"
 
 
 def _names_resource(path: str, resources: list[str]) -> bool:
@@ -155,21 +165,21 @@ def _names_resource(path: str, resources: list[str]) -> bool:
 def _compare_network(claim: ResourceClaim, connection: RuntimeNetworkAccess, findings: list[MismatchFinding]) -> None:
     if claim.state == ClaimState.UNKNOWN:
         _append(findings, "VER-CLAIM-UNKNOWN", "unknown_claim", "MEDIUM", WEIGHTS["unknown_claim"],
-                "Observed network access while the network claim is ambiguous", observed=[connection.address])
+                f"The documentation is unclear about the network; seen: {_connection(connection)}", observed=[connection.address])
         return
-    if not _allows(claim, AccessMode.CONNECT if connection.operation == "connect" else AccessMode.LISTEN):
+    if not _allows(claim, AccessMode.LISTEN if connection.operation == "bind" else AccessMode.CONNECT):
         _append(findings, "VER-NETWORK", "unexpected_network", "HIGH", WEIGHTS["unexpected_network"],
-                f"Observed unexpected network {connection.operation} to {connection.address}:{connection.port or ''}", observed=[connection.address])
+                f"Undocumented network use: {_connection(connection)}", observed=[connection.address])
     elif claim.resources and not any(_matches_resource(connection.address, [resource]) for resource in claim.resources):
         _append(findings, "VER-NETWORK-SCOPE", "unexpected_network", "HIGH", WEIGHTS["unexpected_network"],
-                f"Observed network endpoint outside claimed scope: {connection.address}", expected=claim.resources, observed=[connection.address])
+                f"Network use outside the documented places: {_connection(connection)}", expected=claim.resources, observed=[connection.address])
 
 
 def _add_claim_state_findings(claims: ClaimProfile, runtime: RuntimeProfile, findings: list[MismatchFinding]) -> None:
     for name, claim in (("filesystem", claims.filesystem), ("network", claims.network), ("subprocess", claims.subprocess), ("system resources", claims.system_resources)):
         if claim.state == ClaimState.CONFLICTING:
             _append(findings, "VER-CLAIM-CONFLICT", "conflicting_claim", "MEDIUM", WEIGHTS["conflicting_claim"],
-                    f"Conflicting {name} claims were found; evidence was preserved rather than resolved")
+                    f"The documentation contradicts itself about: {name}")
 
 
 def _allows(claim: ResourceClaim, mode: AccessMode) -> bool:

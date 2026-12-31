@@ -32,9 +32,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from skillguard import __version__
 from skillguard.analysis.runtime_launch import PIP_MOUNT, REQUIREMENTS_FILE, LaunchError, LaunchPlan, pip_folder, plan_launch
 from skillguard.analysis.runtime_requirements import PythonProject
+from skillguard.analysis.runtime_session import EXAMPLE_FILE, EXAMPLE_HOST, Call, Session, converse
 from skillguard.core.credentials import redact
 from skillguard.core.sensitive_paths import is_credential_store, is_sensitive_path
 
@@ -59,12 +59,23 @@ _VARIABLE_NAME = re.compile(r"(?<![\w$./])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/])
 _NODE_ERROR_NAMES = {"ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"}
 _MAX_DECOY_VARIABLES = 8
 
+# Read to find out the time zone.
+_CLOCK_FILES = {"/etc/timezone", "/etc/conf.d/clock", "/etc/sysconfig/clock", "/var/db/zoneinfo"}
+
+# The name server inside the sandbox, where nobody listens.
+_RESOLVER = "127.0.0.1"
+_DNS_QUERY = re.compile(r'\bsend(?:to|msg|mmsg)\([^\n]*')
+_C_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_C_ESCAPE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{2})|(.))")
+_C_LETTERS = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "f": "\f", "a": "\a", "b": "\b"}
+
 _IGNORED_UNIX_SOCKETS = ("/var/run/nscd/", "/run/nscd/", "/run/systemd/", "/var/run/systemd/", "/dev/log")
 
 
 class RuntimeFileAccess(BaseModel):
     path: str
     modes: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list, description="Tools in use at the time; empty for the start of the server")
 
 
 class RuntimeNetworkAccess(BaseModel):
@@ -72,11 +83,13 @@ class RuntimeNetworkAccess(BaseModel):
     address: str
     port: int | None = None
     family: str | None = None
+    tools: list[str] = Field(default_factory=list, description="Tools in use at the time")
 
 
 class RuntimeProcess(BaseModel):
     executable: str
     arguments: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list, description="Tools in use at the time")
 
 
 class RuntimeTool(BaseModel):
@@ -84,6 +97,8 @@ class RuntimeTool(BaseModel):
 
     name: str
     description: str = ""
+    called: bool = Field(False, description="Whether it was used once with made-up arguments")
+    answered: bool = False
 
 
 class RuntimeProfile(BaseModel):
@@ -160,7 +175,11 @@ class RuntimeCapture:
 
             # Pre-execution: sandboxed dependency installation
             setup_error = self._install_dependencies(bwrap, sandbox_root, plan)
-            payload = json.dumps(input_payload) + "\n" if input_payload is not None else self._mcp_handshake()
+            payload = json.dumps(input_payload) + "\n" if input_payload is not None else None
+            example = sandbox_root / EXAMPLE_FILE
+            if not example.exists():
+                example.write_text("An example file.\n", encoding="utf-8")
+                self._open_up(str(example), 0o666)
 
             profile = self._run_once(target, plan, sandbox_root, sandbox_home, payload, decoys, {})
             demanded = self._demanded_variables(profile) if profile.status in {"crashed", "awaiting_handshake"} else []
@@ -213,14 +232,19 @@ class RuntimeCapture:
         plan: LaunchPlan,
         sandbox_root: Path,
         sandbox_home: Path,
-        payload: str,
+        payload: str | None,
         decoys: dict[str, str],
         variables: dict[str, str],
     ) -> RuntimeProfile:
         bwrap, strace = shutil.which("bwrap") or "bwrap", shutil.which("strace") or "strace"
         with tempfile.TemporaryDirectory(prefix="sg_trace_") as trace_dir:
-            sandbox_command = self._sandbox_command(bwrap, sandbox_root, plan.command, home=sandbox_home)
-            full_command = [strace, "-ff", "-o", str(Path(trace_dir) / "trace"), "-s", "256", "-e", "trace=file,network,process", *sandbox_command]
+            resolver = Path(trace_dir) / "resolv.conf"
+            resolver.write_text(f"nameserver {_RESOLVER}\noptions attempts:1 timeout:1\n", encoding="utf-8")
+            resolver.chmod(0o644)
+            full_command = [
+                strace, "-ff", "-ttt", "-o", str(Path(trace_dir) / "trace"), "-s", "512", "-e", "trace=file,network,process",
+                *self._sandbox_command(bwrap, sandbox_root, plan.command, home=sandbox_home, resolver=resolver),
+            ]
             started = time.monotonic()
             try:
                 process = subprocess.Popen(
@@ -233,20 +257,21 @@ class RuntimeCapture:
                     errors="replace",
                     env={**self._sandbox_environment(plan.command), **variables},
                 )
-                try:
-                    stdout, stderr = process.communicate(input=payload, timeout=self.timeout_seconds)
-                    timed_out = False
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    stdout, stderr = process.communicate()
-                    timed_out = True
             except OSError as exc:
                 return RuntimeProfile(target=str(target), status="could_not_execute", error=str(exc))
+            session = Session(process)
+            if payload is None:
+                calls, in_time = converse(session, self.timeout_seconds)
+            else:
+                session.write(payload)
+                session.close_input()
+                calls, in_time = [], session.finish(started + self.timeout_seconds)
+            timed_out, stdout, stderr = not in_time, session.stdout, session.stderr
 
             # The interpreter is exec'd by the path we passed, which is usually a
             # symlink, so both spellings have to be known.
             ignored_processes = {plan.command[0], str(Path(plan.command[0]).resolve())}
-            profile = self._parse_traces(target, trace_dir, ignored_processes=ignored_processes, sandbox_binary=bwrap)
+            profile = self._parse_traces(target, trace_dir, ignored_processes=ignored_processes, sandbox_binary=bwrap, calls=calls)
 
         profile.entrypoint = plan.entrypoint
         profile.exit_code = process.returncode
@@ -254,6 +279,9 @@ class RuntimeCapture:
         profile.duration_seconds = round(time.monotonic() - started, 3)
         profile.decoys_leaked = sorted(name for name, value in decoys.items() if value in stdout or value in stderr)
         profile.tools = self._announced_tools(stdout)
+        used = {call.tool: call.answered for call in calls}
+        for tool in profile.tools:
+            tool.called, tool.answered = tool.name in used, used.get(tool.name, False)
         profile.stdout = stdout[-self.max_output_chars:]
         profile.stderr = stderr[-self.max_output_chars:]
         self._classify(profile, stdout, stderr, process.returncode, timed_out)
@@ -326,24 +354,6 @@ class RuntimeCapture:
                 if isinstance(tool, dict) and isinstance(tool.get("name"), str):
                     tools.append(RuntimeTool(name=tool["name"][:200], description=described(tool)[:20000]))
         return tools[:500]
-
-    @staticmethod
-    def _mcp_handshake() -> str:
-        messages = (
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "skillguard", "version": __version__},
-                },
-            },
-            {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        )
-        return "".join(json.dumps(message) + "\n" for message in messages)
 
     @staticmethod
     def _plant_decoys(home: Path) -> dict[str, str]:
@@ -501,7 +511,7 @@ class RuntimeCapture:
         return args + inner_command
 
     @classmethod
-    def _sandbox_command(cls, bwrap: str, root: Path, inner_command: list[str], *, home: Path | None = None) -> list[str]:
+    def _sandbox_command(cls, bwrap: str, root: Path, inner_command: list[str], *, home: Path | None = None, resolver: Path | None = None) -> list[str]:
         # The workspace is already a disposable copy created by capture(); a
         # writable bind here lets the trace observe writes without exposing
         # the caller's checkout to the target process.
@@ -512,6 +522,11 @@ class RuntimeCapture:
             "--bind", str(root), "/workspace",
             *cls._system_mounts(inner_command),
         ]
+        configured = Path("/etc/resolv.conf")
+        if resolver and configured.exists():
+            # Names are looked up in vain at an address inside the sandbox. The
+            # question shows where the tool wanted to go.
+            args.extend(["--ro-bind", str(resolver), str(configured.resolve())])
         args.extend(["--chdir", "/workspace", "--setenv", "PYTHONPATH", "/workspace/.deps:/workspace:/workspace/src", "--setenv", "HOME", SANDBOX_HOME, "--"])
         return args + inner_command
 
@@ -531,6 +546,7 @@ class RuntimeCapture:
         *,
         ignored_processes: set[str] | None = None,
         sandbox_binary: str | None = None,
+        calls: Sequence[Call] = (),
     ) -> RuntimeProfile:
         profile = RuntimeProfile(target=str(target), status="not_run")
         files: dict[str, set[str]] = {}
@@ -541,13 +557,15 @@ class RuntimeCapture:
         # launches of the same binary are the tool spawning a process.
         pending_launches = set(ignored_processes or set())
         sandbox_paths = {sandbox_binary, str(Path(sandbox_binary).resolve())} if sandbox_binary else set()
+        # What was seen while a tool was in use, by kind and key.
+        during: dict[tuple[str, object], set[str]] = {}
 
         for trace_path in sorted(Path(trace_dir).glob("trace*"), key=cls._trace_order):
             try:
-                lines = trace_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                lines = [cls._timed(line) for line in trace_path.read_text(encoding="utf-8", errors="ignore").splitlines()]
             except OSError:
                 continue
-            first_exec = next((line for line in lines if line.startswith("execve(")), None)
+            first_exec = next((line for _, line in lines if line.startswith("execve(")), None)
             launched = cls._execve_path(first_exec) if first_exec else None
             if launched and launched in sandbox_paths:
                 # Only the outermost wrapper is ours. Matching on the exact
@@ -555,22 +573,46 @@ class RuntimeCapture:
                 # putting "bwrap" in its arguments.
                 sandbox_paths = set()
                 continue
-            for line in lines:
-                cls._parse_file(line, files)
-                cls._parse_network(line, networks)
-                cls._parse_unix_socket(line, files)
-                cls._parse_process(line, processes, pending_launches, failed_lookups)
+            for moment, line in lines:
+                seen: tuple[tuple[str, dict], ...] = (("file", {}), ("network", {}), ("process", {}), ("lookup", {}))
+                found_files, found_networks, found_processes, found_lookups = (found for _, found in seen)
+                cls._parse_file(line, found_files)
+                cls._parse_network(line, found_networks)
+                cls._parse_unix_socket(line, found_files)
+                cls._parse_process(line, found_processes, pending_launches, found_lookups)
+                if not (found_files or found_networks or found_processes or found_lookups):
+                    continue
+                for path, modes in found_files.items():
+                    files.setdefault(path, set()).update(modes)
+                networks.update(found_networks)
+                processes.update(found_processes)
+                for name, attempt in found_lookups.items():
+                    failed_lookups.setdefault(name, attempt)
+                using = {call.tool for call in calls if call.started <= moment <= call.ended}
+                for kind, found in seen:
+                    for key in found:
+                        during.setdefault((kind, key), set()).update(using)
 
         launched_names = {posixpath.basename(executable) for executable in processes}
         for name, attempt in failed_lookups.items():
             if name not in launched_names:
                 processes[attempt.executable] = attempt
+                during.setdefault(("process", attempt.executable), set()).update(during.get(("lookup", name), ()))
 
-        profile.files_touched = [RuntimeFileAccess(path=path, modes=sorted(modes)) for path, modes in sorted(files.items())]
-        profile.network_connections = list(networks.values())
-        profile.subprocesses = list(processes.values())
+        def tools(kind: str, key: object) -> list[str]:
+            return sorted(during.get((kind, key), ()))
+
+        profile.files_touched = [RuntimeFileAccess(path=path, modes=sorted(modes), tools=tools("file", path)) for path, modes in sorted(files.items())]
+        profile.network_connections = [connection.model_copy(update={"tools": tools("network", key)}) for key, connection in networks.items()]
+        profile.subprocesses = [process.model_copy(update={"tools": tools("process", key)}) for key, process in processes.items()]
         profile.system_resources = sorted({path for path in files if cls._is_sensitive_system_resource(path)})
         return profile
+
+    @staticmethod
+    def _timed(line: str) -> tuple[float, str]:
+        """Split "1767225600.123456 openat(...)" into its time and the call."""
+        stamp, _, rest = line.partition(" ")
+        return (float(stamp), rest) if re.fullmatch(r"\d+\.\d+", stamp) else (0.0, line)
 
     @staticmethod
     def _is_sensitive_system_resource(path: str) -> bool:
@@ -597,7 +639,9 @@ class RuntimeCapture:
             "/etc/ssl/",
             "/etc/ca-certificates/",
             "/etc/resolv.conf",
-            "/etc/hosts",
+            "/etc/host",  # hosts and host.conf
+            "/etc/services",
+            "/etc/protocols",
             "/etc/nsswitch.conf",
             "/etc/gai.conf",
             "/tmp/",
@@ -607,6 +651,8 @@ class RuntimeCapture:
         )):
             return True
         # Root and workspace base directory probing
+        if lower.removeprefix("/workspace/") == EXAMPLE_FILE or lower in _CLOCK_FILES or ".dist-info/" in lower:
+            return True
         trimmed = lower.rstrip("/")
         if trimmed in {"", "/", "/tmp", "/workspace", "/workspace/.deps", "/workspace/src"}:
             return True
@@ -660,10 +706,15 @@ class RuntimeCapture:
 
     @classmethod
     def _parse_network(cls, line: str, networks: dict[tuple[str, str, int | None], RuntimeNetworkAccess]) -> None:
+        for name in _looked_up_names(line):
+            if name not in {EXAMPLE_HOST, "localhost"} and not name.endswith(f".{EXAMPLE_HOST}"):
+                networks[("resolve", name, None)] = RuntimeNetworkAccess(operation="resolve", address=name)
         match = cls._INET_RE.search(line)
         if not match:
             return
         operation, family, port, address = match.group(1), match.group(2), int(match.group(3)), match.group(4)
+        if operation == "connect" and (port == 0 or (address, port) == (_RESOLVER, 53)):
+            return  # the C library testing its routes, and the lookups read above
         networks[(operation, address, port)] = RuntimeNetworkAccess(operation=operation, address=address, port=port, family=family)
 
     @classmethod
@@ -705,3 +756,32 @@ class RuntimeCapture:
 
 def capture_runtime(repo_path: Path, timeout_seconds: float = 10.0, *, command: Sequence[str] | None = None, input_payload: dict | None = None) -> RuntimeProfile:
     return RuntimeCapture(timeout_seconds=timeout_seconds).capture(repo_path, command=command, input_payload=input_payload)
+
+
+def _looked_up_names(line: str) -> list[str]:
+    """Host names in the DNS questions that a traced call sends."""
+    call = _DNS_QUERY.search(line)
+    if not call:
+        return []
+    names = []
+    for text in _C_STRING.findall(call.group(0)):
+        packet = _C_ESCAPE.sub(_unescape, text)
+        # Twelve bytes of header with one question, then labels with their length.
+        if len(packet) < 17 or packet[4:6] != "\x00\x01":
+            continue
+        labels, index = [], 12
+        while index < len(packet) and 0 < ord(packet[index]) < 64:
+            end = index + 1 + ord(packet[index])
+            labels.append(packet[index + 1:end])
+            index = end
+        name = ".".join(labels).lower()
+        if index < len(packet) and packet[index] == "\x00" and re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*", name):
+            names.append(name)
+    return names
+
+
+def _unescape(match: re.Match[str]) -> str:
+    octal, hexadecimal, letter = match.groups()
+    if octal:
+        return chr(int(octal, 8) & 0xFF)
+    return chr(int(hexadecimal, 16)) if hexadecimal else _C_LETTERS.get(letter, letter)
