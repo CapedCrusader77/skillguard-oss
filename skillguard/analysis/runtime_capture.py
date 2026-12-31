@@ -191,9 +191,13 @@ class RuntimeCapture:
         stderr_lower = stderr.lower()
         if "modulenotfounderror:" in stderr_lower or "importerror:" in stderr_lower or "no module named" in stderr_lower:
             profile.status = "dependency_missing"
-            match = re.search(r"(?:No module named|No module named ')([^'\s\n]+)", stderr)
-            missing = match.group(1) if match else "unknown"
-            profile.error = f"Missing dependency: {missing}"
+            match = re.search(r"No module named '?([^'\s]+)", stderr)
+            if match:
+                profile.error = f"Missing dependency: {match.group(1)}"
+            else:
+                # Installed, but the wrong version: say what Python said.
+                failures = [line.strip() for line in stderr.splitlines() if line.startswith("ImportError")]
+                profile.error = f"Dependencies do not fit together: {failures[-1] if failures else 'import failed'}"
         elif timed_out:
             if ('"jsonrpc"' in stdout and ('"result"' in stdout or '"capabilities"' in stdout)) or ('"tools"' in stdout):
                 profile.status = "completed"

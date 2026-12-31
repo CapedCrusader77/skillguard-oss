@@ -41,6 +41,9 @@ skillguard = "skillguard.app:app"
 [tool.setuptools.packages.find]
 include = ["skillguard*"]
 
+[tool.setuptools.package-data]
+"skillguard.reports" = ["assets/*.css", "assets/*.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

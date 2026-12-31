@@ -28,7 +28,7 @@ from skillguard.analysis import verify_runtime as compare_runtime_claims
 from skillguard.analysis.models import EvaluationReport
 from skillguard.analysis.runtime_verification import RuntimeVerificationReport
 from skillguard.analyzers import analyzer_registry
-from skillguard.core.credentials import redact
+from skillguard.core.credentials import redact, reveal_invisible
 from skillguard.core.files import is_inside, read_text, relative_path
 from skillguard.core.repository_discovery import (
     IGNORE_DIRS,
@@ -41,7 +41,7 @@ from skillguard.core.repository_discovery import (
 from skillguard.core.rules import rules_for, severity_rank
 from skillguard.core.scoring import evaluate_risk
 from skillguard.core.trust_score import TrustScoreReport, calculate_trust_score
-from skillguard.core.verdict import portfolio_verdict, repository_verdict
+from skillguard.core.verdict import VERDICTS, portfolio_verdict, repository_verdict
 from skillguard.models.finding import Finding
 from skillguard.models.report import (
     ExecutiveSummary,
@@ -233,10 +233,10 @@ def _add_context(findings: list[Finding], base: Path, scope: str) -> None:
             cache[finding.file] = content.splitlines() if content else []
         lines = cache[finding.file]
         # Redact messages as well: some quote the matched text.
-        finding.message = redact(finding.message)
+        finding.message = reveal_invisible(redact(finding.message))
         if finding.snippet is None and 0 < finding.line <= len(lines):
             # Redacting a whole minified file for each finding is very slow.
-            snippet = redact(lines[finding.line - 1].strip()[:_SNIPPET_LIMIT * 4])
+            snippet = reveal_invisible(redact(lines[finding.line - 1].strip()[:_SNIPPET_LIMIT * 4]))
             finding.snippet = snippet if len(snippet) <= _SNIPPET_LIMIT else snippet[:_SNIPPET_LIMIT - 1] + "…"
         identity = finding.compute_fingerprint(scope=scope)
         finding.fingerprint = finding.compute_fingerprint(seen[identity], scope=scope)
@@ -471,7 +471,9 @@ def max_level(levels: Iterable[PermissionLevel]) -> PermissionLevel:
 
 def build_report(repositories: list[RepositoryReport], total_files: int, *, target: str = "", duration: float = 0.0) -> Report:
     """Combine repository results into one portfolio report."""
-    repositories = sorted(repositories, key=lambda r: (-r.score, r.trust_score.overall_score, r.name))
+    repositories = sorted(repositories, key=lambda r: (
+        -VERDICTS.index(r.verdict) if r.verdict in VERDICTS else -1, r.trust_score.overall_score, -r.score, r.name,
+    ))
     scores = [r.trust_score for r in repositories]
     overall_trust = _average([s.overall_score for s in scores])
     overall_risk = max((r.score for r in repositories), default=0)

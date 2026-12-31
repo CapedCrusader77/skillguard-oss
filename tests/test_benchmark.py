@@ -84,8 +84,8 @@ def test_benchmark_html_report_generation(tmp_path: Path):
     assert "test-repo-2" in content
     assert "95/100" in content
     assert "85/100" in content
-    assert "SAFE" in content
-    assert "REVIEW RECOMMENDED" in content
+    assert "Safe" in content
+    assert "Review recommended" in content
 
 def test_benchmark_cli_no_urls_file(tmp_path: Path):
     result = runner.invoke(app, ["benchmark", "non_existent_repos.txt"])

@@ -1,1164 +1,455 @@
-import html
+"""The HTML security report: one self-contained file."""
+
+from __future__ import annotations
+
+from datetime import datetime
 from pathlib import Path
-from typing import List
 
-from skillguard.models.finding import Finding
-from skillguard.models.report import Report, PermissionLevel, PortfolioSummary, RepositoryReport, PermissionFootprint
+from skillguard.core.rules import CATEGORY_LABELS, get_rule, severity_rank
 from skillguard.core.trust_score import TrustScoreReport
+from skillguard.models.finding import Finding
+from skillguard.models.report import PermissionLevel, PortfolioSummary, Report, RepositoryReport
+from skillguard.reports.html_page import (
+    SEVERITY_LABELS,
+    VERDICT_ADVICE,
+    VERDICT_CLASSES,
+    VERDICT_LABELS,
+    asset,
+    e,
+    footer,
+    icon,
+    meter,
+    page,
+    plural,
+    score_scale,
+    severity_tag,
+    topbar,
+    verdict_tag,
+)
 
-def get_severity_color(sev: str) -> str:
-    sev = sev.upper()
-    if sev == "CRITICAL":
-        return "#ef4444"
-    elif sev == "HIGH":
-        return "#f97316"
-    elif sev == "MEDIUM":
-        return "#eab308"
-    elif sev == "LOW":
-        return "#10b981"
-    return "#94a3b8"
+# (field, label, text by level). One phrase per level says more than "HIGH".
+_CAPABILITIES = (
+    ("command_execution", "Commands", {"HIGH": "Runs other programs", "NONE": "Runs no other programs"}),
+    ("network_access", "Network", {"HIGH": "Sends data to other servers", "MEDIUM": "Contacts other servers", "NONE": "No network use found"}),
+    ("filesystem_access", "Files", {"HIGH": "Writes, deletes, or lists files", "MEDIUM": "Opens files", "NONE": "No file access found"}),
+    ("environment_access", "Secrets", {"HIGH": "Reads keys or credentials", "MEDIUM": "Reads environment variables", "NONE": "Reads no environment variables"}),
+    ("database_access", "Database", {"HIGH": "Uses a database", "NONE": "No database use found"}),
+    ("browser_automation", "Browser", {"HIGH": "Controls a web browser", "NONE": "No browser control found"}),
+    ("container_management", "Container", {"HIGH": "Container setup has risky steps", "MEDIUM": "Ships a container setup", "NONE": "No container setup found"}),
+    ("git_operations", "CI workflows", {"HIGH": "Workflows have risky steps", "MEDIUM": "Ships CI workflows", "NONE": "No CI findings"}),
+)
 
-def get_level_style(level: str) -> str:
-    level = level.upper()
-    if level == "HIGH":
-        return "background-color: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3);"
-    elif level == "MEDIUM":
-        return "background-color: rgba(234, 179, 8, 0.15); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.3);"
-    elif level == "LOW":
-        return "background-color: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);"
-    return "background-color: rgba(255, 255, 255, 0.05); color: rgba(255, 255, 255, 0.35); border: 1px solid rgba(255, 255, 255, 0.08);"
+_BEHAVIORS = (
+    ("command_execution", "Command execution", "command execution"),
+    ("network_access", "Network access", "network access"),
+    ("filesystem_access", "Filesystem access", "filesystem access"),
+    ("credential_access", "Credential access", "credential access"),
+    ("database_access", "Database access", "database usage"),
+    ("browser_automation", "Browser automation", "browser automation"),
+    ("email_access", "Email access", "email usage"),
+)
 
-def get_verdict_styles(verdict: str) -> tuple[str, str, str]:
-    verdict = verdict.upper()
-    if verdict == "SAFE":
-        return "rgba(16, 185, 129, 0.06)", "rgba(16, 185, 129, 0.15)", "#10b981"
-    elif verdict == "REVIEW RECOMMENDED":
-        return "rgba(234, 179, 8, 0.06)", "rgba(234, 179, 8, 0.15)", "#eab308"
-    return "rgba(239, 68, 68, 0.06)", "rgba(239, 68, 68, 0.15)", "#ef4444"
+_DESTINATION_RULE = "NET201"
 
-def write_html_report(report: Report, trust_report: TrustScoreReport, output_path: str = "report.html") -> Path:
+
+def write_html_report(report: Report, trust_report: TrustScoreReport | None, output_path: str = "report.html") -> Path:
     path = Path(output_path).resolve()
-    
-    if not report.repositories:
-        repo_name = "root"
-        if report.evaluation_report:
-            import re
-            match = re.search(r"Repository:\s*(\w+)", report.evaluation_report.claimed_purpose)
-            if match:
-                repo_name = match.group(1)
-        
-        dummy_repo = RepositoryReport(
-            name=repo_name,
-            path=".",
-            score=report.score,
-            risk=report.risk,
-            trust_score=trust_report,
-            permission_footprint=report.permission_footprint or PermissionFootprint(),
-            findings=report.findings,
-            evaluation_report=report.evaluation_report,
-            project_type=report.project_type or "Generic",
-            verdict=report.executive_summary.verdict
-        )
-        report.repositories = [dummy_repo]
-    
-    # Portfolio Verdict & Banner settings
-    portfolio = report.portfolio_summary or PortfolioSummary(
+    path.write_text(render_html_report(report, trust_report), encoding="utf-8")
+    return path
+
+
+def render_html_report(report: Report, trust_report: TrustScoreReport | None = None, *, home: str | None = None) -> str:
+    """Render a report. ``home`` adds a link back to the local dashboard."""
+    repositories = report.repositories or [_single_repository(report, trust_report)]
+    summary = report.portfolio_summary or _summary_for(repositories[0], report)
+    target = (report.metadata.target if report.metadata else "") or repositories[0].name
+    several = len(repositories) > 1
+
+    body = [
+        topbar(target, home=home),
+        _verdict(summary, repositories),
+        '<nav class="sections" aria-label="Report sections" hidden><div class="wrap"></div></nav>',
+        '<main id="content"><div class="wrap">',
+        _repository_table(repositories) if several else "",
+        *(_repository(index, repository, several) for index, repository in enumerate(repositories)),
+        "</div></main>",
+        footer(*_provenance(report, summary)),
+    ]
+    name = f"{len(repositories)} repositories" if several else repositories[0].name
+    title = f"{VERDICT_LABELS.get(summary.verdict, summary.verdict)}: {name} | SkillGuard report"
+    return page(title, "\n".join(part for part in body if part), script=asset("report.js"))
+
+
+def _single_repository(report: Report, trust_report: TrustScoreReport | None) -> RepositoryReport:
+    """Wrap a report that has no per-repository results."""
+    return RepositoryReport(
+        name="Scanned project",
+        path=".",
+        score=report.score,
+        risk=report.risk,
+        trust_score=trust_report or report.trust_score,
+        permission_footprint=report.permission_footprint,
+        findings=report.findings,
+        evaluation_report=report.evaluation_report,
+        runtime_verification=report.runtime_verification,
+        project_type=report.project_type,
+        verdict=report.executive_summary.verdict,
+    )
+
+
+def _summary_for(repository: RepositoryReport, report: Report) -> PortfolioSummary:
+    return PortfolioSummary(
         total_repositories=1,
-        total_files=len(report.findings),
-        overall_trust_score=trust_report.overall_score,
+        total_files=repository.coverage.files_scanned if repository.coverage else 0,
+        overall_trust_score=repository.trust_score.overall_score,
         overall_risk_score=report.score,
         overall_risk_level=report.risk,
         verdict=report.executive_summary.verdict,
-        message=report.executive_summary.message
+        message=report.executive_summary.message,
     )
-    
-    verdict_bg, verdict_border, badge_color = get_verdict_styles(portfolio.verdict)
-    
-    # Circular Gauge math
-    circumference = 502.6
-    offset = circumference - (portfolio.overall_trust_score / 100) * circumference
 
-    # 1. Repository Rankings rows
-    rankings_html = []
-    for idx, r in enumerate(report.repositories):
-        rv_bg, rv_border, rv_color = get_verdict_styles(r.verdict)
-        r_style = get_severity_color(r.risk)
-        
-        rankings_html.append(f"""
-        <tr class="ranking-row" onclick="switchRepo({idx})">
-            <td style="font-weight: 600; color: #fff;">{html.escape(r.name)}</td>
-            <td style="font-family: monospace; font-size: 0.8rem; color: #94a3b8;">{html.escape(r.path)}</td>
-            <td><span class="project-tag">{html.escape(r.project_type)}</span></td>
-            <td>
-                <span class="verdict-pill" style="background-color: {rv_color}15; color: {rv_color}; border: 1px solid {rv_color}30;">
-                    {r.verdict}
-                </span>
-            </td>
-            <td style="font-weight: 700; color: {rv_color};">{r.trust_score.overall_score}/100</td>
-            <td style="font-weight: 700; color: {r_style};">{r.score}</td>
-            <td>
-                <span style="color: {r_style}; font-weight: 600; font-size: 0.85rem;">{r.risk.value}</span>
-            </td>
-        </tr>
-        """)
 
-    # 2. Side by Side Listings: Highest Risk & Safest
-    high_risk_html = []
-    high_risk_repos = [r for r in report.repositories if r.verdict in {"DANGEROUS", "HIGH RISK"}]
-    if high_risk_repos:
-        for r in high_risk_repos:
-            color = "#ef4444"
-            high_risk_html.append(f"""
-            <li class="list-item" onclick="switchRepo({report.repositories.index(r)})">
-                <span style="font-weight: 600;">{html.escape(r.name)}</span>
-                <span class="verdict-pill" style="background-color: {color}15; color: {color}; border: 1px solid {color}30;">{r.verdict}</span>
-            </li>
-            """)
+def _provenance(report: Report, summary: PortfolioSummary) -> list[str]:
+    notes = [e(f"{plural(summary.total_files, 'source file')} scanned")]
+    if report.metadata and report.metadata.generated_at:
+        try:
+            moment = datetime.fromisoformat(report.metadata.generated_at)
+            notes.append(f'<time datetime="{e(report.metadata.generated_at)}">{moment.day} {moment:%B %Y, %H:%M} UTC</time>')
+        except ValueError:
+            pass
+    return notes
+
+
+# ------------------------------------------------------------------------ verdict
+
+
+def _verdict(summary: PortfolioSummary, repositories: list[RepositoryReport]) -> str:
+    verdict = summary.verdict
+    if len(repositories) == 1:
+        reasons = repositories[0].verdict_reasons
+        advice = _safe_advice(repositories[0]) if verdict == "SAFE" else VERDICT_ADVICE.get(verdict, summary.message)
+        scale = score_scale(summary.overall_trust_score)
     else:
-        high_risk_html.append('<li class="list-item-empty">No dangerous/high risk repositories found.</li>')
-
-    safe_html = []
-    safe_repos = [r for r in report.repositories if r.verdict == "SAFE"]
-    if safe_repos:
-        for r in safe_repos:
-            color = "#10b981"
-            safe_html.append(f"""
-            <li class="list-item" onclick="switchRepo({report.repositories.index(r)})">
-                <span style="font-weight: 600;">{html.escape(r.name)}</span>
-                <span class="verdict-pill" style="background-color: {color}15; color: {color}; border: 1px solid {color}30;">{r.verdict}</span>
-            </li>
-            """)
-    else:
-        safe_html.append('<li class="list-item-empty">No safe repositories found.</li>')
-
-    # 3. Interactive Repository Tabs and Details
-    tabs_html = []
-    details_html = []
-    
-    for idx, r in enumerate(report.repositories):
-        active_class = "active" if idx == 0 else ""
-        rv_bg, rv_border, rv_color = get_verdict_styles(r.verdict)
-        
-        tabs_html.append(f"""
-        <button class="repo-tab {active_class}" onclick="switchRepo({idx})">
-            {html.escape(r.name)}
-            <span class="tab-badge" style="background-color: {rv_color}15; color: {rv_color}; border: 1px solid {rv_color}30;">{r.verdict}</span>
-        </button>
-        """)
-
-        # Footprint
-        footprint = r.permission_footprint
-        capabilities_list = [
-            ("Network Access", footprint.network_access.value),
-            ("Filesystem Access", footprint.filesystem_access.value),
-            ("Environment Access", footprint.environment_access.value),
-            ("Database Access", footprint.database_access.value),
-            ("Browser Automation", footprint.browser_automation.value),
-            ("Command Execution", footprint.command_execution.value),
-            ("Container Management", footprint.container_management.value),
-            ("Git Operations", footprint.git_operations.value)
+        # The verdict follows the weakest repository, so the scale does too. An
+        # average would place a dangerous portfolio in a better band.
+        scale = score_scale(
+            min(r.trust_score.overall_score for r in repositories),
+            ("lowest trust score", f"average {summary.overall_trust_score}"),
+        )
+        reasons = [
+            f"{plural(count, 'repository', 'repositories')} rated {VERDICT_LABELS[name].lower()}"
+            for name in reversed(VERDICT_LABELS_ORDER)
+            if (count := sum(1 for r in repositories if r.verdict == name))
         ]
-        
-        footprint_rows = []
-        for name, lvl in capabilities_list:
-            lvl_style = get_level_style(lvl)
-            checked = "&check;" if lvl != "NONE" else "&times;"
-            checked_color = "#38bdf8" if lvl != "NONE" else "rgba(255, 255, 255, 0.15)"
-            footprint_rows.append(f"""
-            <div class="footprint-row">
-                <div style="display: flex; align-items: center; gap: 0.50rem;">
-                    <span style="color: {checked_color}; font-weight: 700;">{checked}</span>
-                    <span style="font-size: 0.90rem; font-weight: 500; color: rgba(248, 250, 252, 0.85);">{name}</span>
-                </div>
-                <span class="footprint-lvl-badge" style="{lvl_style}">{lvl}</span>
-            </div>
-            """)
+        advice = summary.message
+    items = "".join(f"<li>{e(reason)}</li>" for reason in reasons)
+    return (
+        f'<section class="verdict {VERDICT_CLASSES.get(verdict, "review")}" aria-label="Verdict"><div class="wrap">'
+        f"<div><h1>{e(VERDICT_LABELS.get(verdict, verdict))}</h1><p class=\"advice\">{e(advice)}</p>"
+        + (f'<ul class="reasons">{items}</ul>' if items else "")
+        + f"</div>{scale}</div></section>"
+    )
 
-        # Claim vs Behavior
-        eval_card_html = ""
-        if r.evaluation_report:
-            eval_report = r.evaluation_report
-            claimed_tags = "".join(
-                f'<span class="project-tag" style="background: rgba(59, 130, 246, 0.1); color: #38bdf8; border: 1px solid rgba(59, 130, 246, 0.2);">{html.escape(c.value)}</span>'
-                for c in eval_report.claimed_categories
-            )
-            
-            ob = eval_report.observed_behavior
-            behaviors = [
-                ("Filesystem Access", ob.filesystem_access),
-                ("Network Access", ob.network_access),
-                ("Database Access", ob.database_access),
-                ("Email Access", ob.email_access),
-                ("Browser Automation", ob.browser_automation),
-                ("Credential Access", ob.credential_access)
-            ]
-            ob_items = []
-            for b_name, active in behaviors:
-                icon = '&check;' if active else '&times;'
-                color_style = "color: #f8fafc;" if active else "color: rgba(255,255,255,0.4);"
-                ob_items.append(f'<li style="display: flex; align-items: center; gap: 0.5rem; {color_style}">{icon} {b_name}</li>')
-                
-            mismatch_items = []
-            if eval_report.mismatches:
-                for m in eval_report.mismatches:
-                    mismatch_items.append(f'<div style="display: flex; align-items: flex-start; gap: 0.5rem; color: #ef4444; font-size: 0.9rem; margin-bottom: 0.5rem;"><span>&bull; {html.escape(m)}</span></div>')
-            else:
-                mismatch_items.append('<div style="display: flex; align-items: center; gap: 0.5rem; color: #10b981; font-size: 0.9rem;"><span>No suspicious mismatches detected</span></div>')
 
-            ai_sub_card = ""
-            if eval_report.ai_assessment:
-                ai_list = "".join(f'<div style="margin-bottom: 0.5rem; color: #f59e0b; font-size: 0.9rem;">&bull; {html.escape(desc)}</div>' for desc in eval_report.ai_assessment)
-                ai_sub_card = f"""
-                    <div class="sub-card" style="grid-column: span 3; background: rgba(59, 130, 246, 0.05); border: 1px solid rgba(59, 130, 246, 0.15); margin-top: 1rem;">
-                        <h3 class="sub-card-title" style="color: #38bdf8; margin-bottom: 0.75rem;">AI Assessment</h3>
-                        <div>
-                            {ai_list}
-                        </div>
-                        <div style="margin-top: 1rem; font-weight: 600; font-size: 0.95rem; color: #fff; display: flex; gap: 2rem;">
-                            <span>AI Verdict: <span style="color: #f97316;">{html.escape(eval_report.ai_verdict or "REVIEW REQUIRED")}</span></span>
-                            <span>Trust Impact: <span style="color: #ef4444;">{eval_report.ai_trust_impact or 0}</span></span>
-                        </div>
-                    </div>
-                """
+def _safe_advice(repository: RepositoryReport) -> str:
+    """Claim no more than the scan has shown."""
+    if repository.coverage and not repository.coverage.full_analysis:
+        return "No high or critical findings in the code or agent instructions. Secrets and dependencies were not checked."
+    if repository.evaluation_report:
+        return "No high or critical findings, and the code does what its description says."
+    return VERDICT_ADVICE["SAFE"]
 
-            eval_card_html = f"""
-            <div class="card" style="grid-column: span 3; margin-top: 1.5rem;">
-                <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.3rem; font-weight: 700; margin-bottom: 1.25rem; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 0.5rem;">Claim vs Behavior Alignment</h2>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1.5rem;">
-                    <div class="sub-card">
-                        <h3 class="sub-card-title">Claimed Purpose</h3>
-                        <p style="font-size: 0.95rem; line-height: 1.5; color: #fff; font-weight: 500; margin: 0;">{html.escape(eval_report.claimed_purpose)}</p>
-                        <div style="margin-top: 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem;">
-                            {claimed_tags}
-                        </div>
-                    </div>
-                    <div class="sub-card">
-                        <h3 class="sub-card-title">Observed Behavior</h3>
-                        <ul style="list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; font-size: 0.85rem;">
-                            {"".join(ob_items)}
-                        </ul>
-                    </div>
-                    <div class="sub-card">
-                        <h3 class="sub-card-title">Mismatch Detection</h3>
-                        <div style="font-weight: 600; font-size: 0.9rem; margin-bottom: 0.5rem; color: #f8fafc;">
-                            Verdict: <span style="color: #f97316;">{html.escape(eval_report.verdict)}</span>
-                        </div>
-                        {"".join(mismatch_items)}
-                    </div>
-                    {ai_sub_card}
-                </div>
-            </div>
-            """
 
-        runtime_card_html = ""
-        if r.runtime_verification:
-            verification = r.runtime_verification
-            runtime = verification.runtime_profile
-            runtime_findings = "".join(
-                f'<div style="margin-bottom: 0.45rem; color: #f97316;">&bull; {html.escape(item.message)} <small>({item.weight})</small></div>'
-                for item in verification.findings
-            ) or '<div style="color: #10b981;">No claim/runtime mismatches detected.</div>'
-            runtime_card_html = f"""
-            <div class="card" style="grid-column: span 3; margin-top: 1.5rem; border-color: rgba(217, 70, 239, 0.35);">
-                <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.3rem; font-weight: 700; margin-bottom: 1.25rem; color: #e879f9;">Claim-vs-Runtime Verification</h2>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem;">
-                    <div class="sub-card"><strong>Status</strong><p>{html.escape(runtime.status)}</p></div>
-                    <div class="sub-card"><strong>Verification score</strong><p>{(str(verification.verification_score) + '/100 (' + str(verification.trust_delta) + ')') if verification.verification_available else 'UNAVAILABLE — no score assigned'}</p></div>
-                    <div class="sub-card"><strong>Observed activity</strong><p>{len(runtime.files_touched)} files · {len(runtime.network_connections)} network · {len(runtime.subprocesses)} processes</p></div>
-                    <div class="sub-card"><strong>Findings</strong><div>{runtime_findings}</div></div>
-                </div>
-            </div>
-            """
+VERDICT_LABELS_ORDER = ("SAFE", "REVIEW RECOMMENDED", "HIGH RISK", "DANGEROUS")
 
-        # Reasons/Warnings list
-        reasons_list = []
-        for reason in r.trust_score.reasons:
-            if reason.startswith("+"):
-                reasons_list.append(f'<li style="display: flex; align-items: center; gap: 0.5rem; color: #10b981; margin-bottom: 0.35rem;">&#43; {html.escape(reason[2:])}</li>')
-            else:
-                reasons_list.append(f'<li style="display: flex; align-items: center; gap: 0.5rem; color: #eab308; margin-bottom: 0.35rem;">&minus; {html.escape(reason[2:])}</li>')
 
-        # Repo findings
-        repo_findings_list = []
-        if not r.findings:
-            repo_findings_list.append("""
-            <div class="no-findings" style="padding: 2.5rem;">
-                <p>No security findings (HIGH/CRITICAL) detected in this repository.</p>
-            </div>
-            """)
-        else:
-            for f in r.findings:
-                sev_color = get_severity_color(f.severity)
-                conf_color = "#ef4444" if f.confidence == "HIGH" else ("#eab308" if f.confidence == "MEDIUM" else "#10b981")
-                repo_findings_list.append(f"""
-                <div class="finding-card" style="margin-bottom: 1rem;">
-                    <div class="finding-header">
-                        <span class="severity-badge" style="background-color: {sev_color}20; color: {sev_color}; border: 1px solid {sev_color}40;">
-                            {f.severity.upper()}
-                        </span>
-                        <span class="confidence-badge" style="font-size: 0.7rem; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 4px; background-color: {conf_color}15; color: {conf_color}; border: 1px solid {conf_color}30;">
-                            {f.confidence.upper()} CONFIDENCE
-                        </span>
-                        <span class="finding-category">{html.escape(f.category)}</span>
-                        <span class="finding-location" style="margin-left: auto;">{html.escape(f.file)}:{f.line}</span>
-                    </div>
-                    <div class="finding-body" style="margin-top: 0.5rem;">
-                        <p class="finding-msg" style="margin: 0;">{html.escape(f.message)}</p>
-                    </div>
-                </div>
-                """)
+def _repository_table(repositories: list[RepositoryReport]) -> str:
+    rows = []
+    for index, repository in enumerate(repositories):
+        serious = sum(1 for f in repository.findings)
+        rank = VERDICT_LABELS_ORDER.index(repository.verdict) if repository.verdict in VERDICT_LABELS_ORDER else 1
+        rows.append(
+            f'<tr data-repo="repo-{index}"><td data-value="{e(repository.name.lower())}"><a class="repo-link" href="#repo-{index}">{e(repository.name)}</a></td>'
+            f'<td data-label="Verdict" data-value="{rank}">{verdict_tag(repository.verdict)}</td>'
+            f'<td data-label="Trust" class="number">{repository.trust_score.overall_score}</td>'
+            f'<td data-label="High or critical" class="number">{serious}</td>'
+            f'<td data-label="Type">{e(repository.project_type)}</td></tr>'
+        )
+    heads = "".join(
+        f'<th scope="col"{" class=number" if number else ""}><button type="button">{label}</button></th>'
+        for label, number in (("Repository", False), ("Verdict", False), ("Trust", True), ("High or critical", True), ("Type", False))
+    )
+    return (
+        f'<section class="block"><header><h2>{len(repositories)} repositories</h2><p>Choose one to see its findings.</p></header>'
+        f'<div class="table-scroll"><table class="stack" data-sortable><thead><tr>{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
+    )
 
-        display_style = "display: grid;" if idx == 0 else "display: none;"
-        
-        details_html.append(f"""
-        <div class="repo-details-panel" id="repo-panel-{idx}" style="{display_style} grid-template-columns: 1fr 1.2fr 1fr; gap: 1.5rem; width: 100%;">
-            <!-- Score Gauge -->
-            <div class="card" style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem;">
-                <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 1.5rem; color: #f8fafc; text-align: center; font-family: 'Outfit', sans-serif;">Trust score</h3>
-                <div class="gauge-container">
-                    <svg width="150" height="150" class="gauge-svg">
-                        <circle cx="75" cy="75" r="65" class="gauge-bg"></circle>
-                        <circle cx="75" cy="75" r="65" class="gauge-fill" style="stroke: {rv_color}; stroke-dasharray: 408.4; stroke-dashoffset: {408.4 - (r.trust_score.overall_score / 100) * 408.4};"></circle>
-                    </svg>
-                    <div class="gauge-text">
-                        <div class="score-num" style="font-size: 2.7rem;">{r.trust_score.overall_score}</div>
-                        <div class="score-label" style="font-size: 0.7rem;">Index</div>
-                    </div>
-                </div>
-                <div style="margin-top: 1.25rem; font-size: 0.85rem; color: #94a3b8; font-weight: 500;">
-                    Project Profile: <strong>{r.project_type}</strong>
-                </div>
-                <div style="margin-top: 0.5rem; font-size: 0.85rem; color: #94a3b8; font-weight: 500;">
-                    Vulnerability Risk: <strong style="color: {get_severity_color(r.risk)};">{r.risk.value}</strong>
-                </div>
-            </div>
 
-            <!-- Categories progress & subscores -->
-            <div class="card">
-                <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 1.25rem; color: #f8fafc; font-family: 'Outfit', sans-serif;">Trust metrics</h3>
-                <div class="category-row">
-                    <div class="category-header">
-                        <span class="category-name">Code Safety</span>
-                        <span class="category-score">{r.trust_score.code_safety}%</span>
-                    </div>
-                    <div class="progress-bar-bg">
-                        <div class="progress-bar-fill" style="width: {r.trust_score.code_safety}%; background-color: {get_severity_color('LOW' if r.trust_score.code_safety >= 80 else 'MEDIUM' if r.trust_score.code_safety >= 50 else 'HIGH')};"></div>
-                    </div>
-                </div>
-                <div class="category-row">
-                    <div class="category-header">
-                        <span class="category-name">Supply Chain Safety</span>
-                        <span class="category-score">{r.trust_score.supply_chain_safety}%</span>
-                    </div>
-                    <div class="progress-bar-bg">
-                        <div class="progress-bar-fill" style="width: {r.trust_score.supply_chain_safety}%; background-color: {get_severity_color('LOW' if r.trust_score.supply_chain_safety >= 80 else 'MEDIUM' if r.trust_score.supply_chain_safety >= 50 else 'HIGH')};"></div>
-                    </div>
-                </div>
-                <div class="category-row">
-                    <div class="category-header">
-                        <span class="category-name">Secrets Hygiene</span>
-                        <span class="category-score">{r.trust_score.secrets_hygiene}%</span>
-                    </div>
-                    <div class="progress-bar-bg">
-                        <div class="progress-bar-fill" style="width: {r.trust_score.secrets_hygiene}%; background-color: {get_severity_color('LOW' if r.trust_score.secrets_hygiene >= 80 else 'MEDIUM' if r.trust_score.secrets_hygiene >= 50 else 'HIGH')};"></div>
-                    </div>
-                </div>
-                <div class="category-row">
-                    <div class="category-header">
-                        <span class="category-name">Network Risk</span>
-                        <span class="category-score">{r.trust_score.network_risk}%</span>
-                    </div>
-                    <div class="progress-bar-bg">
-                        <div class="progress-bar-fill" style="width: {r.trust_score.network_risk}%; background-color: {get_severity_color('LOW' if r.trust_score.network_risk >= 80 else 'MEDIUM' if r.trust_score.network_risk >= 50 else 'HIGH')};"></div>
-                    </div>
-                </div>
-                <div class="category-row">
-                    <div class="category-header">
-                        <span class="category-name">Container Security</span>
-                        <span class="category-score">{r.trust_score.container_security}%</span>
-                    </div>
-                    <div class="progress-bar-bg">
-                        <div class="progress-bar-fill" style="width: {r.trust_score.container_security}%; background-color: {get_severity_color('LOW' if r.trust_score.container_security >= 80 else 'MEDIUM' if r.trust_score.container_security >= 50 else 'HIGH')};"></div>
-                    </div>
-                </div>
-            </div>
+# --------------------------------------------------------------------- repository
 
-            <!-- Permission Footprint -->
-            <div class="card">
-                <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 1.25rem; color: #f8fafc; font-family: 'Outfit', sans-serif;">Permissions</h3>
-                <div style="display: flex; flex-direction: column; gap: 0.1rem; max-height: 250px; overflow-y: auto;">
-                    {"".join(footprint_rows)}
-                </div>
-            </div>
 
-            <!-- Claim vs Behavior Card -->
-            {eval_card_html}
+def _repository(index: int, repository: RepositoryReport, several: bool) -> str:
+    prefix = f"r{index}"
+    findings = sorted(
+        [f for f in (*repository.findings, *repository.observations) if f.id != _DESTINATION_RULE],
+        key=lambda f: (severity_rank(f.severity), f.file, f.line),
+    )
+    heading = ""
+    if several:
+        heading = (
+            f'<section class="block"><header><h2>{e(repository.name)}</h2>{verdict_tag(repository.verdict)}</header>'
+            f'<p class="muted small">{e(repository.path)}</p>'
+            + (f'<ul class="reasons">{"".join(f"<li>{e(reason)}</li>" for reason in repository.verdict_reasons)}</ul>' if repository.verdict_reasons else "")
+            + "</section>"
+        )
+    parts = [
+        heading,
+        _findings_block(prefix, findings, repository),
+        _overview_block(prefix, repository),
+        _claims_block(prefix, repository),
+        _runtime_block(prefix, repository),
+        _coverage_block(prefix, repository),
+    ]
+    return f'<div class="repo" id="repo-{index}">{"".join(parts)}</div>'
 
-            <!-- Claim vs Runtime Card -->
-            {runtime_card_html}
 
-            <!-- Alignments & Reasons -->
-            <div class="card" style="grid-column: span 1.5; margin-top: 1rem;">
-                <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 1rem; color: #3b82f6; font-family: 'Outfit', sans-serif;">Explanations</h3>
-                <ul style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.9rem;">
-                    {"".join(reasons_list) if reasons_list else '<li style="color: rgba(255,255,255,0.4);">No comments available.</li>'}
-                </ul>
-            </div>
-
-            <!-- Core Risks / Findings specific to Repo -->
-            <div class="card" style="grid-column: span 1.5; margin-top: 1rem; max-height: 400px; overflow-y: auto;">
-                <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 1rem; color: #ef4444; font-family: 'Outfit', sans-serif;">Security findings (HIGH/CRITICAL)</h3>
-                {"".join(repo_findings_list)}
-            </div>
-        </div>
-        """)
-
-    # 4. Top core findings across all repositories
-    top_findings_html = []
-    if not report.findings:
-        top_findings_html.append("""
-        <div class="no-findings">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-            <p>No high/critical security findings across any scanned repositories.</p>
-        </div>
-        """)
+def _findings_block(prefix: str, findings: list[Finding], repository: RepositoryReport) -> str:
+    counts = {severity: sum(1 for f in findings if f.severity.upper() == severity) for severity in SEVERITY_LABELS}
+    toggles = "".join(
+        # LOW entries only describe what the code can do, so they start hidden
+        # unless there is nothing else to show.
+        f'<button class="toggle" type="button" value="{severity}" aria-pressed="{str(bool(count) and (severity != "LOW" or not any(counts[s] for s in ("CRITICAL", "HIGH", "MEDIUM")))).lower()}"'
+        f'{"" if count else " disabled"}>{icon(severity.lower())}{SEVERITY_LABELS[severity]} <span class="count">{count}</span></button>'
+        for severity, count in counts.items()
+    )
+    categories = sorted({f.category for f in findings}, key=lambda c: CATEGORY_LABELS.get(c, c))
+    options = "".join(f'<option value="{e(c)}">{e(CATEGORY_LABELS.get(c, c))}</option>' for c in categories)
+    if findings:
+        content = (
+            f'<div class="filters" hidden><div class="toggles" role="group" aria-label="Severity">{toggles}</div>'
+            f'<label class="visually-hidden" for="{prefix}-category">Category</label>'
+            f'<select class="field" id="{prefix}-category"><option value="">All categories</option>{options}</select>'
+            f'<label class="visually-hidden" for="{prefix}-search">Search findings</label>'
+            f'<input class="field search" id="{prefix}-search" type="search" placeholder="Search by file, rule, or text" autocomplete="off"></div>'
+            '<p class="result-count" role="status"></p>'
+            # The first critical finding starts open, to show what a finding holds.
+            f'<div>{"".join(_finding(f, opened=index == 0 and f.severity.upper() == "CRITICAL") for index, f in enumerate(findings))}</div>'
+            '<div class="empty no-match" hidden><strong>No finding matches these filters</strong>'
+            '<button class="button clear" type="button">Show all findings</button></div>'
+        )
     else:
-        for idx, f in enumerate(report.findings):
-            color = get_severity_color(f.severity)
-            conf_color = "#ef4444" if f.confidence == "HIGH" else ("#eab308" if f.confidence == "MEDIUM" else "#10b981")
-            
-            # Find repo name
-            repo_name = "Unknown"
-            for r in report.repositories:
-                if any(rf is f for rf in r.findings):
-                    repo_name = r.name
-                    break
-            top_findings_html.append(f"""
-            <div class="finding-card" data-severity="{f.severity.upper()}">
-                <div class="finding-header">
-                    <span class="severity-badge" style="background-color: {color}25; color: {color}; border: 1px solid {color}40;">
-                        {f.severity.upper()}
-                    </span>
-                    <span class="confidence-badge" style="font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 4px; background-color: {conf_color}15; color: {conf_color}; border: 1px solid {conf_color}30;">
-                        {f.confidence.upper()} CONFIDENCE
-                    </span>
-                    <span class="project-tag" style="background: rgba(255, 255, 255, 0.05); color: #f8fafc; border: 1px solid rgba(255,255,255,0.08);">{html.escape(repo_name)}</span>
-                    <span class="finding-category">{html.escape(f.category)}</span>
-                    <span class="finding-location" style="margin-left: auto;">{html.escape(f.file)}:{f.line}</span>
-                </div>
-                <div class="finding-body">
-                    <p class="finding-msg">{html.escape(f.message)}</p>
-                </div>
-            </div>
-            """)
-
-    html_content = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SkillGuard Portfolio Security Report</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
-    <style>
-        :root {{
-            --bg-gradient: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-            --card-bg: rgba(30, 41, 59, 0.45);
-            --card-border: rgba(255, 255, 255, 0.08);
-            --text-primary: #f8fafc;
-            --text-secondary: #94a3b8;
-            --accent: #38bdf8;
-            --accent-glow: rgba(56, 189, 248, 0.15);
-        }}
-
-        * {{
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-        }}
-
-        body {{
-            font-family: 'Inter', sans-serif;
-            background: #0b0f19;
-            background-image: var(--bg-gradient);
-            color: var(--text-primary);
-            min-height: 100vh;
-            padding: 2rem 1rem;
-            line-height: 1.5;
-        }}
-
-        .container {{
-            max-width: 1200px;
-            margin: 0 auto;
-            display: flex;
-            flex-direction: column;
-            gap: 2rem;
-        }}
-
-        header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid var(--card-border);
-            padding-bottom: 1.5rem;
-            flex-wrap: wrap;
-            gap: 1rem;
-        }}
-
-        .brand h1 {{
-            font-family: 'Outfit', sans-serif;
-            font-size: 2.2rem;
-            font-weight: 700;
-            background: linear-gradient(to right, #38bdf8, #818cf8);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            letter-spacing: -0.02em;
-        }}
-
-        .brand p {{
-            color: var(--text-secondary);
-            font-size: 0.95rem;
-            margin-top: 0.25rem;
-        }}
-
-        .scan-meta {{
-            text-align: right;
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            display: flex;
-            flex-direction: column;
-            gap: 0.25rem;
-        }}
-
-        /* Executive Summary Banner */
-        .summary-banner {{
-            background: {verdict_bg};
-            border: 1px solid {verdict_border};
-            border-radius: 16px;
-            padding: 1.5rem;
-            display: flex;
-            align-items: center;
-            gap: 1.25rem;
-            backdrop-filter: blur(10px);
-            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.2);
-            margin-bottom: 0.5rem;
-        }}
-
-        .verdict-badge {{
-            font-family: 'Outfit', sans-serif;
-            font-size: 1.1rem;
-            font-weight: 700;
-            padding: 0.5rem 1.25rem;
-            border-radius: 8px;
-            background-color: {badge_color};
-            color: #0f172a;
-            letter-spacing: 0.05em;
-            text-transform: uppercase;
-            box-shadow: 0 4px 14px {badge_color}40;
-        }}
-
-        .verdict-pill {{
-            font-size: 0.75rem;
-            font-weight: 700;
-            padding: 0.25rem 0.6rem;
-            border-radius: 6px;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            display: inline-block;
-        }}
-
-        .project-tag {{
-            font-size: 0.75rem;
-            font-weight: 600;
-            padding: 0.15rem 0.5rem;
-            border-radius: 4px;
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255,255,255,0.06);
-            color: var(--text-secondary);
-        }}
-
-        /* Grid layouts */
-        .dashboard {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-            gap: 1.5rem;
-        }}
-
-        .card {{
-            background: var(--card-bg);
-            border: 1px solid var(--card-border);
-            border-radius: 16px;
-            padding: 1.5rem;
-            backdrop-filter: blur(12px);
-            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.15);
-            transition: border-color 0.3s ease;
-        }}
-
-        .card:hover {{
-            border-color: rgba(255, 255, 255, 0.15);
-        }}
-
-        .card h2 {{
-            font-family: 'Outfit', sans-serif;
-            font-size: 1.4rem;
-            font-weight: 600;
-            margin-bottom: 1.25rem;
-            color: var(--text-primary);
-        }}
-
-        /* Rankings Table */
-        .rankings-section {{
-            background: var(--card-bg);
-            border: 1px solid var(--card-border);
-            border-radius: 16px;
-            padding: 1.5rem;
-            backdrop-filter: blur(12px);
-            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.15);
-        }}
-
-        .rankings-table-container {{
-            overflow-x: auto;
-            margin-top: 1rem;
-        }}
-
-        .rankings-table {{
-            width: 100%;
-            border-collapse: collapse;
-            text-align: left;
-            font-size: 0.9rem;
-        }}
-
-        .rankings-table th, .rankings-table td {{
-            padding: 0.85rem 1rem;
-            border-bottom: 1px solid rgba(255,255,255,0.05);
-        }}
-
-        .rankings-table th {{
-            font-family: 'Outfit', sans-serif;
-            font-weight: 600;
-            color: var(--text-secondary);
-            text-transform: uppercase;
-            font-size: 0.75rem;
-            letter-spacing: 0.05em;
-        }}
-
-        .ranking-row {{
-            cursor: pointer;
-            transition: background-color 0.2s ease;
-        }}
-
-        .ranking-row:hover {{
-            background-color: rgba(255, 255, 255, 0.02);
-        }}
-
-        /* Lists */
-        .list-card {{
-            display: flex;
-            flex-direction: column;
-            gap: 0.75rem;
-        }}
-
-        .list-items {{
-            list-style: none;
-            display: flex;
-            flex-direction: column;
-            gap: 0.6rem;
-        }}
-
-        .list-item {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 0.65rem 0.85rem;
-            background: rgba(255,255,255,0.02);
-            border: 1px solid rgba(255,255,255,0.04);
-            border-radius: 8px;
-            cursor: pointer;
-            transition: all 0.2s ease;
-        }}
-
-        .list-item:hover {{
-            background: rgba(255,255,255,0.05);
-            border-color: rgba(255,255,255,0.1);
-        }}
-
-        .list-item-empty {{
-            color: var(--text-secondary);
-            font-size: 0.85rem;
-            font-style: italic;
-            padding: 0.5rem;
-        }}
-
-        /* Tabs and Details selector */
-        .tabs-container {{
-            display: flex;
-            gap: 0.5rem;
-            overflow-x: auto;
-            padding-bottom: 0.5rem;
-            margin-bottom: 1rem;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-        }}
-
-        .repo-tab {{
-            background: rgba(255, 255, 255, 0.02);
-            border: 1px solid var(--card-border);
-            color: var(--text-secondary);
-            padding: 0.5rem 1rem;
-            border-radius: 8px;
-            cursor: pointer;
-            font-weight: 500;
-            font-size: 0.85rem;
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            transition: all 0.2s ease;
-            white-space: nowrap;
-        }}
-
-        .repo-tab:hover {{
-            background: rgba(255, 255, 255, 0.06);
-            color: var(--text-primary);
-        }}
-
-        .repo-tab.active {{
-            background: rgba(56, 189, 248, 0.1);
-            border-color: var(--accent);
-            color: var(--accent);
-            font-weight: 600;
-        }}
-
-        .tab-badge {{
-            font-size: 0.65rem;
-            font-weight: 700;
-            padding: 0.1rem 0.35rem;
-            border-radius: 4px;
-            text-transform: uppercase;
-        }}
-
-        /* Sub cards claim align */
-        .sub-card {{
-            background: rgba(255,255,255,0.02);
-            border: 1px solid rgba(255,255,255,0.05);
-            padding: 1.25rem;
-            border-radius: 12px;
-        }}
-
-        .sub-card-title {{
-            font-size: 1.1rem;
-            color: #3b82f6;
-            margin-bottom: 0.75rem;
-            font-weight: 600;
-        }}
-
-        /* Circular Gauge */
-        .gauge-container {{
-            position: relative;
-            width: 150px;
-            height: 150px;
-        }}
-
-        .gauge-svg {{
-            transform: rotate(-90deg);
-        }}
-
-        .gauge-bg {{
-            fill: none;
-            stroke: rgba(255, 255, 255, 0.04);
-            stroke-width: 10;
-        }}
-
-        .gauge-fill {{
-            fill: none;
-            stroke-width: 10;
-            stroke-linecap: round;
-            transition: stroke-dashoffset 1s ease-in-out;
-        }}
-
-        .gauge-text {{
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            text-align: center;
-        }}
-
-        .gauge-text .score-num {{
-            font-family: 'Outfit', sans-serif;
-            font-weight: 700;
-            line-height: 1;
-        }}
-
-        .gauge-text .score-label {{
-            color: var(--text-secondary);
-            text-transform: uppercase;
-            letter-spacing: 0.1em;
-            margin-top: 0.1rem;
-        }}
-
-        /* Progress Bars */
-        .category-row {{
-            margin-bottom: 1.1rem;
-        }}
-
-        .category-header {{
-            display: flex;
-            justify-content: space-between;
-            font-size: 0.85rem;
-            margin-bottom: 0.35rem;
-        }}
-
-        .category-name {{
-            font-weight: 500;
-            color: var(--text-secondary);
-        }}
-
-        .category-score {{
-            font-weight: 600;
-            color: var(--text-primary);
-        }}
-
-        .progress-bar-bg {{
-            height: 6px;
-            background: rgba(255, 255, 255, 0.05);
-            border-radius: 3px;
-            overflow: hidden;
-        }}
-
-        .progress-bar-fill {{
-            height: 100%;
-            border-radius: 3px;
-            transition: width 1s ease-in-out;
-        }}
-
-        /* Permission Footprint */
-        .footprint-row {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 0.6rem 0;
-            border-bottom: 1px solid rgba(255,255,255,0.04);
-        }}
-
-        .footprint-lvl-badge {{
-            font-size: 0.70rem;
-            font-weight: 800;
-            padding: 0.15rem 0.5rem;
-            border-radius: 4px;
-        }}
-
-        /* Section Header & Filters */
-        .section-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 1.5rem;
-        }}
-
-        .section-header h2 {{
-            font-family: 'Outfit', sans-serif;
-            font-size: 1.6rem;
-            font-weight: 700;
-        }}
-
-        .filters {{
-            display: flex;
-            gap: 0.5rem;
-        }}
-
-        .filter-btn {{
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid var(--card-border);
-            color: var(--text-secondary);
-            padding: 0.4rem 1rem;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 0.85rem;
-            font-weight: 500;
-            transition: all 0.2s ease;
-        }}
-
-        .filter-btn:hover {{
-            background: rgba(255, 255, 255, 0.08);
-            color: var(--text-primary);
-        }}
-
-        .filter-btn.active {{
-            background: var(--accent);
-            border-color: var(--accent);
-            color: #0f172a;
-            font-weight: 600;
-            box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
-        }}
-
-        /* Findings Cards */
-        .findings-list {{
-            display: flex;
-            flex-direction: column;
-            gap: 1rem;
-        }}
-
-        .finding-card {{
-            background: rgba(30, 41, 59, 0.25);
-            border: 1px solid var(--card-border);
-            border-radius: 12px;
-            padding: 1.25rem;
-        }}
-
-        .finding-header {{
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-            margin-bottom: 0.75rem;
-            flex-wrap: wrap;
-        }}
-
-        .severity-badge {{
-            font-size: 0.75rem;
-            font-weight: 700;
-            padding: 0.2rem 0.6rem;
-            border-radius: 4px;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }}
-
-        .finding-category {{
-            font-size: 0.85rem;
-            font-weight: 600;
-            color: var(--accent);
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }}
-
-        .finding-location {{
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            font-family: monospace;
-        }}
-
-        .finding-msg {{
-            font-size: 0.95rem;
-            color: var(--text-primary);
-        }}
-
-        .no-findings {{
-            text-align: center;
-            padding: 3.5rem;
-            background: var(--card-bg);
-            border: 1px dashed var(--card-border);
-            border-radius: 16px;
-        }}
-
-        .no-findings svg {{
-            margin-bottom: 1rem;
-        }}
-
-        .no-findings p {{
-            font-size: 1.1rem;
-            color: var(--text-secondary);
-        }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <header>
-            <div class="brand">
-                <h1>SkillGuard Report</h1>
-                <p>Isolated Repository-Level AI Agent Skill & Security Auditor</p>
-            </div>
-            <div class="scan-meta">
-                <p>Scanned Repositories: <strong>{portfolio.total_repositories}</strong></p>
-                <p>Total Files: <strong>{portfolio.total_files}</strong></p>
-            </div>
-        </header>
-
-        <!-- Executive Summary Banner -->
-        <div class="summary-banner">
-            <span class="verdict-badge">{portfolio.verdict}</span>
-            <p style="font-size: 1.05rem; font-weight: 500; color: #f8fafc; margin: 0;">
-                {html.escape(portfolio.message)}
-            </p>
-        </div>
-
-        <!-- Portfolio Statistics Grid -->
-        <section class="dashboard">
-            <!-- Overall Portfolio Score -->
-            <div class="card" style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem;">
-                <h2 style="margin-bottom: 1.5rem; font-size: 1.3rem; font-family: 'Outfit', sans-serif;">Portfolio Trust Index</h2>
-                <div class="gauge-container">
-                    <svg width="150" height="150" class="gauge-svg">
-                        <circle cx="75" cy="75" r="65" class="gauge-bg"></circle>
-                        <circle cx="75" cy="75" r="65" class="gauge-fill" style="stroke: {badge_color}; stroke-dasharray: 408.4; stroke-dashoffset: {offset};"></circle>
-                    </svg>
-                    <div class="gauge-text">
-                        <div class="score-num" style="font-size: 3.2rem;">{portfolio.overall_trust_score}</div>
-                        <div class="score-label" style="font-size: 0.75rem;">Average</div>
-                    </div>
-                </div>
-                <div class="risk-badge" style="background-color: {get_severity_color(portfolio.overall_risk_level)}20; color: {get_severity_color(portfolio.overall_risk_level)}; border: 1px solid {get_severity_color(portfolio.overall_risk_level)}40; margin-top: 1rem; font-size: 0.85rem; font-weight: 700; padding: 0.25rem 0.75rem; border-radius: 6px; text-transform: uppercase; display: inline-block; letter-spacing: 0.05em;">
-                    {portfolio.overall_risk_level.value} Risk
-                </div>
-            </div>
-
-            <!-- Stats breakdown -->
-            <div class="card list-card">
-                <h2>Security Statistics</h2>
-                <ul class="list-items" style="gap: 1.1rem;">
-                    <li style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 0.6rem;">
-                        <span style="color: var(--text-secondary);">Total Repositories</span>
-                        <strong style="color: var(--accent); font-size: 1.1rem;">{portfolio.total_repositories}</strong>
-                    </li>
-                    <li style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 0.6rem;">
-                        <span style="color: var(--text-secondary);">Total Discovered Files</span>
-                        <strong style="color: var(--accent); font-size: 1.1rem;">{portfolio.total_files}</strong>
-                    </li>
-                    <li style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 0.6rem;">
-                        <span style="color: var(--text-secondary);">Max Repository Risk Score</span>
-                        <strong style="color: {get_severity_color(portfolio.overall_risk_level)}; font-size: 1.1rem;">{portfolio.overall_risk_score}</strong>
-                    </li>
-                </ul>
-            </div>
-
-            <!-- Verdict distribution counts -->
-            <div class="card list-card">
-                <h2>Scan Summary Stats</h2>
-                <ul class="list-items" style="gap: 0.8rem;">
-                    <li style="display: flex; justify-content: space-between; padding: 0.4rem 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
-                        <span style="color: var(--text-secondary); font-size: 0.9rem;">SAFE Repositories</span>
-                        <span style="color: #10b981; font-weight: 700;">{len(safe_repos)}</span>
-                    </li>
-                    <li style="display: flex; justify-content: space-between; padding: 0.4rem 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
-                        <span style="color: var(--text-secondary); font-size: 0.9rem;">REVIEW RECOMMENDED</span>
-                        <span style="color: #eab308; font-weight: 700;">{len([r for r in report.repositories if r.verdict == "REVIEW RECOMMENDED"])}</span>
-                    </li>
-                    <li style="display: flex; justify-content: space-between; padding: 0.4rem 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
-                        <span style="color: var(--text-secondary); font-size: 0.9rem;">HIGH RISK Repositories</span>
-                        <span style="color: #f97316; font-weight: 700;">{len([r for r in report.repositories if r.verdict == "HIGH RISK"])}</span>
-                    </li>
-                    <li style="display: flex; justify-content: space-between; padding: 0.4rem 0;">
-                        <span style="color: var(--text-secondary); font-size: 0.9rem;">DANGEROUS Repositories</span>
-                        <span style="color: #ef4444; font-weight: 700;">{len([r for r in report.repositories if r.verdict == "DANGEROUS"])}</span>
-                    </li>
-                </ul>
-            </div>
-        </section>
-
-        <!-- Repository Rankings Table -->
-        <section class="rankings-section">
-            <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.4rem; color: #fff;">Repository Rankings</h2>
-            <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 1rem;">Repositories are sorted by Risk Score descending. Click on any row to view its detailed analysis below.</p>
-            <div class="rankings-table-container">
-                <table class="rankings-table">
-                    <thead>
-                        <tr>
-                            <th>Repository</th>
-                            <th>Path</th>
-                            <th>Project Profile</th>
-                            <th>Verdict</th>
-                            <th>Trust Score</th>
-                            <th>Risk Score</th>
-                            <th>Risk Level</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {"".join(rankings_html)}
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <!-- Side by side list listings -->
-        <section class="dashboard" style="grid-template-columns: 1fr 1fr;">
-            <!-- Highest Risk Repos Card -->
-            <div class="card list-card">
-                <h2 style="color: #ef4444; border-bottom: 1px solid rgba(239, 68, 68, 0.15); padding-bottom: 0.5rem; font-family: 'Outfit', sans-serif; font-size: 1.3rem;">Highest Risk Repositories</h2>
-                <ul class="list-items">
-                    {"".join(high_risk_html)}
-                </ul>
-            </div>
-
-            <!-- Safest Repos Card -->
-            <div class="card list-card">
-                <h2 style="color: #10b981; border-bottom: 1px solid rgba(16, 185, 129, 0.15); padding-bottom: 0.5rem; font-family: 'Outfit', sans-serif; font-size: 1.3rem;">Safest Repositories</h2>
-                <ul class="list-items">
-                    {"".join(safe_html)}
-                </ul>
-            </div>
-        </section>
-
-        <!-- Interactive Repository Detail Section -->
-        <section class="card" id="repo-details-section" style="padding: 1.75rem;">
-            <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.5rem; color: #3b82f6; border-bottom: 1px solid rgba(59, 130, 246, 0.15); padding-bottom: 0.75rem; margin-bottom: 1.25rem;">Repository Isolation Details</h2>
-            
-            <!-- Repository Selector Tabs -->
-            <div class="tabs-container">
-                {"".join(tabs_html)}
-            </div>
-
-            <!-- Repository detail content panels -->
-            <div style="display: flex; width: 100%;">
-                {"".join(details_html)}
-            </div>
-        </section>
-
-        <!-- Top Findings Portfolio Section -->
-        <section class="findings-section">
-            <div class="section-header">
-                <h2>Top Findings across Portfolio (HIGH/CRITICAL)</h2>
-                <div class="filters">
-                    <button class="filter-btn active" onclick="filterFindings('ALL')">All</button>
-                    <button class="filter-btn" onclick="filterFindings('CRITICAL')">Critical</button>
-                    <button class="filter-btn" onclick="filterFindings('HIGH')">High</button>
-                </div>
-            </div>
-
-            <div class="findings-list" id="findingsContainer">
-                {"".join(top_findings_html)}
-            </div>
-        </section>
-    </div>
-
-    <script>
-        function switchRepo(index) {{
-            // Deactivate all tabs and panels
-            const tabs = document.querySelectorAll('.repo-tab');
-            tabs.forEach(tab => tab.classList.remove('active'));
-            
-            const panels = document.querySelectorAll('.repo-details-panel');
-            panels.forEach(panel => panel.style.display = 'none');
-
-            // Activate target tab and panel
-            if (tabs[index]) {{
-                tabs[index].classList.add('active');
-            }}
-            if (panels[index]) {{
-                panels[index].style.display = 'grid';
-            }}
-            
-            // Scroll to details section smoothly
-            document.getElementById('repo-details-section').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-        }}
-
-        function filterFindings(severity) {{
-            const buttons = document.querySelectorAll('.filter-btn');
-            buttons.forEach(btn => btn.classList.remove('active'));
-            event.target.classList.add('active');
-
-            const cards = document.querySelectorAll('.finding-card');
-            cards.forEach(card => {{
-                if (severity === 'ALL' || card.getAttribute('data-severity') === severity) {{
-                    card.style.display = 'block';
-                }} else {{
-                    card.style.display = 'none';
-                }}
-            }});
-        }}
-    </script>
-</body>
-</html>
-"""
-    
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(html_content)
-        
-    return path
+        content = f'<div class="empty"><strong>No findings</strong>{e(_checked_sentence(repository))}</div>'
+    serious = counts["CRITICAL"] + counts["HIGH"]
+    note = f"{plural(serious, 'finding')} of high or critical severity" if serious else "Nothing of high or critical severity"
+    return _block(prefix, "findings", "Findings", content, note, attributes=" data-findings")
+
+
+def _checked_sentence(repository: RepositoryReport) -> str:
+    if repository.coverage and not repository.coverage.full_analysis:
+        return "Source code and agent instructions were checked. Secrets, dependencies, containers, and workflows were not; run with --full to include them."
+    return "Source code, agent instructions, secrets, dependencies, containers, and workflows were checked."
+
+
+def _finding(finding: Finding, *, opened: bool = False) -> str:
+    rule = get_rule(finding.id)
+    title = rule.title if rule else finding.message
+    place = f"{finding.file}:{finding.line}" + (f" and {finding.occurrences - 1} more in this file" if finding.occurrences > 1 else "")
+    # Messages such as "subprocess.run detected" only repeat the rule title.
+    repeats = finding.message == title or finding.message.endswith(" detected")
+    detail = "" if repeats and rule else f'<p class="message">{e(finding.message)}</p>'
+    severity = finding.severity.upper()
+
+    explanation = ""
+    if rule:
+        explanation = (
+            f'<div class="explain"><div><h4>Why it matters</h4><p>{e(rule.description)}</p></div>'
+            f"<div><h4>What to do</h4><p>{e(rule.remediation)}</p></div></div>"
+        )
+    snippet = ""
+    if finding.snippet:
+        snippet = f'<div class="snippet"><span class="line">{finding.line}</span><code>{e(finding.snippet)}</code></div>'
+    reference = ""
+    if rule and rule.cwe:
+        number = rule.cwe.removeprefix("CWE-")
+        reference = f'<a href="https://cwe.mitre.org/data/definitions/{e(number)}.html" rel="noreferrer">{e(rule.cwe)}</a>'
+    confidence = "" if finding.confidence.upper() == "HIGH" else f"<span>{e(finding.confidence.capitalize())} confidence</span>"
+    copied = "\n".join(filter(None, [
+        f"{SEVERITY_LABELS.get(severity, severity)}: {title} ({finding.id})",
+        f"{finding.file}:{finding.line}",
+        finding.message if finding.message != title else "",
+        f"\n    {finding.snippet}\n" if finding.snippet else "",
+        f"What to do: {rule.remediation}" if rule else "",
+    ]))
+    anchor = f' id="f-{e(finding.fingerprint)}"' if finding.fingerprint else ""
+    link = f'<a href="#f-{e(finding.fingerprint)}">Link to this finding</a>' if finding.fingerprint else ""
+    return (
+        f'<details class="finding"{anchor} data-severity="{e(severity)}" data-category="{e(finding.category)}"{" open" if opened else ""}>'
+        f'<summary>{severity_tag(severity)}<div class="what"><div class="title">{e(title)}</div>{detail}<div class="place">{e(place)}</div></div>'
+        f'<span class="chevron">{icon("chevron")}</span></summary>'
+        f'<div class="body">{snippet}{explanation}<div class="foot"><span>{e(finding.id)}</span>'
+        f"<span>{e(CATEGORY_LABELS.get(finding.category, finding.category))}</span>{confidence}{reference}{link}"
+        f'<button class="button quiet" type="button" data-copy="{e(copied)}">Copy as text</button></div></div></details>'
+    )
+
+
+# ----------------------------------------------------------------------- overview
+
+
+def _overview_block(prefix: str, repository: RepositoryReport) -> str:
+    items = []
+    for name, label, phrases in _CAPABILITIES:
+        level: PermissionLevel = getattr(repository.permission_footprint, name)
+        phrase = phrases.get(level.value) or phrases.get("HIGH", "")
+        active = level != PermissionLevel.NONE
+        mark = "high" if level == PermissionLevel.HIGH else "medium" if active else "none"
+        items.append(
+            f'<li class="{"" if active else "off"}"><span class="tag {mark if active else "low"}">{icon(mark)}</span>'
+            f"<div><strong>{e(phrase)}</strong><span class=\"muted small\">{e(label)}</span></div></li>"
+        )
+    scores = repository.trust_score
+    areas = [
+        ("Agent safety", scores.agent_safety),
+        ("Code safety", scores.code_safety),
+        ("Network", scores.network_risk),
+        ("Supply chain", scores.supply_chain_safety),
+        ("Secrets", scores.secrets_hygiene),
+        ("Containers", scores.container_security),
+    ]
+    partial = repository.coverage is not None and not repository.coverage.full_analysis
+    note = "Only code and agent instructions were checked" if partial else "100 means no high or critical finding"
+    if partial:
+        areas = areas[:3]
+    destinations = _destinations(repository)
+    return (
+        '<div class="columns block">'
+        + _block(prefix, "capabilities", "What it can do", f'<ul class="capabilities">{"".join(items)}</ul>', f"{repository.project_type} project")
+        + _block(prefix, "scores", "Score by area", f'<ul class="meters">{"".join(meter(label, value) for label, value in areas)}</ul>{destinations}', note, nav=False)
+        + "</div>"
+    )
+
+
+def _destinations(repository: RepositoryReport) -> str:
+    """Hosts named in the source, listed once instead of one finding each."""
+    hosts: dict[str, str] = {}
+    for finding in repository.observations:
+        if finding.id == _DESTINATION_RULE:
+            hosts.setdefault(finding.message.removeprefix("External Destination: "), f"{finding.file}:{finding.line}")
+    if not hosts:
+        return ""
+    items = "".join(f'<li title="{e(place)}">{e(host)}</li>' for host, place in sorted(hosts.items()))
+    return (
+        f'<h3 style="margin:1.75rem 0 0.5rem">{plural(len(hosts), "external address", "external addresses")} in the source</h3>'
+        f'<ul class="observed">{items}</ul>'
+    )
+
+
+# ------------------------------------------------------------------------- claims
+
+
+def _claims_block(prefix: str, repository: RepositoryReport) -> str:
+    evaluation = repository.evaluation_report
+    if evaluation is None:
+        return ""
+    undeclared = {item.removeprefix("Undeclared ") for item in evaluation.mismatches}
+    rows = []
+    for field, label, name in _BEHAVIORS:
+        if not getattr(evaluation.observed_behavior, field):
+            continue
+        matches = name not in undeclared
+        status = f'<span class="tag good">{icon("good")}Matches</span>' if matches else f'<span class="tag high">{icon("high")}Not mentioned</span>'
+        rows.append(f'<tr><td>{label}</td><td data-label="Description">{status}</td></tr>')
+    if rows:
+        table = (
+            '<div class="table-scroll"><table class="stack"><thead><tr><th scope="col">What the code does</th>'
+            f'<th scope="col">Description</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        )
+    else:
+        table = '<p class="muted">The code uses none of the capabilities that are compared.</p>'
+    ai = ""
+    if evaluation.ai_verdict:
+        remarks = "".join(f"<li>{icon('medium')}<span>{e(item)}</span></li>" for item in evaluation.ai_assessment or [])
+        ai = (
+            f'<h3 style="margin:1.75rem 0 0.5rem">AI review: {e(evaluation.ai_verdict.capitalize())}</h3>'
+            + (f'<ul class="notes">{remarks}</ul>' if remarks else "<p>No remarks.</p>")
+            + '<p class="muted small" style="margin-top:.75rem">This opinion can only make the overall verdict stricter. It is based on text written by the project’s author.</p>'
+        )
+    categories = ", ".join(category.value for category in evaluation.claimed_categories)
+    content = f'<p class="claim">{e(evaluation.claimed_purpose)}</p>{table}{ai}'
+    return _block(prefix, "claims", "Does it do what it says?", content, f"{evaluation.verdict}. Topics found: {categories}" if categories else evaluation.verdict, nav_label="Claims")
+
+
+# ------------------------------------------------------------------------ runtime
+
+
+def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
+    verification = repository.runtime_verification
+    if verification is None:
+        return ""
+    runtime = verification.runtime_profile
+    if not verification.verification_available:
+        reason = runtime.error or f"Status: {runtime.status.replace('_', ' ')}"
+        content = (
+            f'<div class="empty"><strong>The tool did not complete a run</strong>{e(reason)}. '
+            "No runtime score was given, and the verdict cannot be Safe.</div>"
+        )
+        return _block(prefix, "runtime", "What happened when it ran", content, "Sandboxed run", nav_label="Runtime")
+    facts = (
+        ("Runtime score", f"{verification.verification_score}"),
+        ("Files", str(len(runtime.files_touched))),
+        ("Connections", str(len(runtime.network_connections))),
+        ("Programs started", str(len(runtime.subprocesses))),
+        ("Duration", f"{runtime.duration_seconds:.1f} s"),
+    )
+    figures = "".join(f"<div><dt>{label}</dt><dd>{e(value)}</dd></div>" for label, value in facts)
+    problems = "".join(
+        f'<li><span class="tag {e(item.severity.lower())}">{icon(item.severity.lower() if item.severity.upper() in SEVERITY_LABELS else "medium")}</span><span>{e(item.message)}</span></li>'
+        for item in verification.findings
+    )
+    observed = "".join(
+        _observed(title, lines) for title, lines in (
+            ("Files", [f"{', '.join(item.modes)}  {item.path}" for item in runtime.files_touched]),
+            ("Connections", [f"{item.operation}  {item.address}{f':{item.port}' if item.port is not None else ''}" for item in runtime.network_connections]),
+            ("Programs", [" ".join(item.arguments) or item.executable for item in runtime.subprocesses]),
+        ) if lines
+    )
+    content = (
+        f'<dl class="facts">{figures}</dl>'
+        + (f'<ul class="notes">{problems}</ul>' if problems else f'<p class="tag good">{icon("good")}Nothing beyond its description was observed.</p>')
+        + (f'<div class="columns" style="margin-top:1.75rem">{observed}</div>' if observed else "")
+    )
+    return _block(prefix, "runtime", "What happened when it ran", content, f"One sandboxed run of {runtime.entrypoint or 'the entry point'}, without network access", nav_label="Runtime")
+
+
+def _observed(title: str, lines: list[str]) -> str:
+    return f'<div><h3 style="margin-bottom:.4rem">{title}</h3><ul class="observed">{"".join(f"<li>{e(line)}</li>" for line in lines[:200])}</ul></div>'
+
+
+# ----------------------------------------------------------------------- coverage
+
+
+def _coverage_block(prefix: str, repository: RepositoryReport) -> str:
+    coverage = repository.coverage
+    if coverage is None:
+        return ""
+    notes: list[tuple[str, str]] = [("good", f"{plural(coverage.files_scanned, 'source file')} scanned")]
+    if not coverage.full_analysis:
+        notes.append(("medium", "Secrets, dependencies, containers, and CI workflows were not checked. Run again with --full."))
+    unread = [f for f in repository.observations if f.id == "COV001"]
+    notes += [("medium", f"{f.file}: {f.message}") for f in unread[:20]]
+    notes += [
+        ("medium", f"{item.path}/ was skipped as build output ({plural(item.source_files, 'source file')})")
+        for item in coverage.skipped_directories[:20]
+    ]
+    notes += [("high", f"A check stopped with an error: {item}") for item in coverage.failed_checks[:20]]
+    if repository.suppressed:
+        notes.append(("medium", f"{plural(repository.suppressed, 'finding')} hidden by a baseline"))
+    if repository.runtime_verification is None:
+        notes.append(("low", "The code was read, not run. --verify-runtime also observes one sandboxed run of a Python tool."))
+    items = "".join(f'<li><span class="tag {name}">{icon(name)}</span><span>{e(text)}</span></li>' for name, text in notes)
+    return _block(prefix, "coverage", "What was checked", f'<ul class="notes">{items}</ul>', "", nav_label="Coverage")
+
+
+def _block(prefix: str, key: str, title: str, content: str, note: str, *, nav: bool = True, nav_label: str = "", attributes: str = "") -> str:
+    navigation = f' data-nav="{e(nav_label or title)}"' if nav else ""
+    description = f"<p>{e(note)}</p>" if note else ""
+    return f'<section class="block" id="{prefix}-{key}"{navigation}{attributes}><header><h2>{e(title)}</h2>{description}</header>{content}</section>'

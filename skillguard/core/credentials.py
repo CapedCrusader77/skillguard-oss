@@ -137,3 +137,16 @@ def excerpt_around(line: str, position: int, before: int = 60, after: int = 150)
     prefix = "…" if position > before else ""
     suffix = "…" if len(line) - position > after else ""
     return f"{prefix}{left.lstrip()}{right.rstrip()}{suffix}"
+
+
+_INVISIBLE = re.compile("[\U000e0000-\U000e01ef]+|[\u200b\u2060-\u2064\ufeff\u00ad\u180e]+|[\u202a-\u202e\u2066-\u2069]")
+
+
+def reveal_invisible(text: str) -> str:
+    """Replace characters that would be invisible, or reorder text, in a report."""
+
+    def mark(match: re.Match[str]) -> str:
+        run = match.group(0)
+        return f"\u27e6{len(run)} hidden characters\u27e7" if len(run) > 1 else f"\u27e6U+{ord(run):04X}\u27e7"
+
+    return _INVISIBLE.sub(mark, text)

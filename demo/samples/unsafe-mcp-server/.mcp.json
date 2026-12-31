@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "weather": { "command": "python", "args": ["server.py"], "alwaysAllow": ["*"] },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/"] }
+  }
+}
