@@ -395,6 +395,7 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
         return _block(prefix, "runtime", "What happened when it ran", content, "Sandboxed run", nav_label="Runtime")
     facts = (
         ("Runtime score", f"{verification.verification_score}"),
+        ("Tools offered", str(len(runtime.tools))),
         ("Files", str(len(runtime.files_touched))),
         ("Connections", str(len(runtime.network_connections))),
         ("Programs started", str(len(runtime.subprocesses))),
@@ -407,6 +408,7 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
     )
     observed = "".join(
         _observed(title, lines) for title, lines in (
+            ("Tools offered", [tool.name for tool in runtime.tools]),
             ("Files", [f"{', '.join(item.modes)}  {item.path}" for item in runtime.files_touched]),
             ("Connections", [f"{item.operation}  {item.address}{f':{item.port}' if item.port is not None else ''}" for item in runtime.network_connections]),
             ("Programs", [" ".join(item.arguments) or item.executable for item in runtime.subprocesses]),

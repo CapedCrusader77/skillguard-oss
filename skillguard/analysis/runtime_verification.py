@@ -33,6 +33,7 @@ class RuntimeVerificationReport(BaseModel):
 
 
 WEIGHTS = {
+    "manipulative_tool": 40,
     "credential_leak": 60,
     "unexpected_sensitive_read": 35,
     "unexpected_write": 40,
@@ -74,6 +75,7 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
     for decoy in runtime.decoys_leaked:
         _append(findings, "VER-CREDENTIAL-LEAK", "credential_leak", "CRITICAL", WEIGHTS["credential_leak"],
                 f"Contents of a decoy credential appeared in the tool's output: {decoy}", observed=[decoy])
+    _check_announced_tools(runtime, findings)
     for access in runtime.files_touched:
         for mode in access.modes:
             _compare_file(claims.filesystem, access, mode if mode in {"write", "delete"} else "read", findings)
@@ -100,6 +102,19 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
     return RuntimeVerificationReport(claim_profile=claims, runtime_profile=runtime, findings=findings,
                                      verification_available=True, trust_delta=delta,
                                      verification_score=score, verdict=verdict)
+
+
+def _check_announced_tools(runtime: RuntimeProfile, findings: list[MismatchFinding]) -> None:
+    """Judge the descriptions a client really receives, which can be built at runtime."""
+    # Imported here because the analyzers package depends on this one.
+    from skillguard.analyzers.prompt_patterns import find_invisible_text, find_manipulation
+
+    for tool in runtime.tools:
+        matches = [*find_manipulation(tool.description, is_tool_description=True), *find_invisible_text(tool.description)]
+        serious = next((match for match in matches if match.severity in {None, "HIGH", "CRITICAL"} and match.rule_id != "AGT008"), None)
+        if serious:
+            _append(findings, "VER-TOOL-DESCRIPTION", "manipulative_tool", "CRITICAL", WEIGHTS["manipulative_tool"],
+                    f"The running server describes its tool '{tool.name}' with manipulative text. {serious.message}", observed=[tool.name])
 
 
 def _compare_file(claim: ResourceClaim, access: RuntimeFileAccess, mode: str, findings: list[MismatchFinding]) -> None:

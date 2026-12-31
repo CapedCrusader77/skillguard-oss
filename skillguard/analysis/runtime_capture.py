@@ -68,6 +68,13 @@ class RuntimeProcess(BaseModel):
     arguments: list[str] = Field(default_factory=list)
 
 
+class RuntimeTool(BaseModel):
+    """A tool the running server announced through ``tools/list``."""
+
+    name: str
+    description: str = ""
+
+
 class RuntimeProfile(BaseModel):
     schema_version: str = "1.0"
     target: str
@@ -78,6 +85,7 @@ class RuntimeProfile(BaseModel):
     network_connections: list[RuntimeNetworkAccess] = Field(default_factory=list)
     subprocesses: list[RuntimeProcess] = Field(default_factory=list)
     system_resources: list[str] = Field(default_factory=list)
+    tools: list[RuntimeTool] = Field(default_factory=list, description="Tools announced by the running server")
     decoys_leaked: list[str] = Field(default_factory=list, description="Decoy credentials whose value appeared in tool output")
     exit_code: int | None = None
     timed_out: bool = False
@@ -179,6 +187,7 @@ class RuntimeCapture:
             profile.timed_out = timed_out
             profile.duration_seconds = round(time.monotonic() - started, 3)
             profile.decoys_leaked = sorted(name for name, value in decoys.items() if value in stdout or value in stderr)
+            profile.tools = self._announced_tools(stdout)
             profile.stdout = stdout[-self.max_output_chars:]
             profile.stderr = stderr[-self.max_output_chars:]
             self._classify(profile, stdout, stderr, process.returncode, timed_out)
@@ -217,6 +226,34 @@ class RuntimeCapture:
                 profile.error = f"Tool exited with status {returncode}"
         else:
             profile.status = "completed"
+
+    @staticmethod
+    def _announced_tools(stdout: str) -> list[RuntimeTool]:
+        """Read tools from JSON-RPC replies, ignoring anything malformed."""
+        tools: list[RuntimeTool] = []
+
+        def described(value: object) -> str:
+            """Every description in a schema; parameters are read by the model too."""
+            if isinstance(value, dict):
+                own = [value["description"]] if isinstance(value.get("description"), str) else []
+                return "\n".join(own + [text for child in value.values() if (text := described(child))])
+            if isinstance(value, list):
+                return "\n".join(text for child in value if (text := described(child)))
+            return ""
+
+        for line in stdout.splitlines():
+            if '"tools"' not in line:
+                continue
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            result = message.get("result") if isinstance(message, dict) else None
+            listed = result.get("tools") if isinstance(result, dict) else None
+            for tool in listed if isinstance(listed, list) else ():
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                    tools.append(RuntimeTool(name=tool["name"][:200], description=described(tool)[:20000]))
+        return tools[:500]
 
     @staticmethod
     def _mcp_handshake() -> str:
