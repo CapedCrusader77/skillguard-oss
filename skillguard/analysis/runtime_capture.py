@@ -27,8 +27,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from pydantic import BaseModel, Field
 
@@ -399,8 +399,7 @@ class RuntimeCapture:
                 result = subprocess.run(
                     cls._sandbox_network_command(bwrap, sandbox_root, step),
                     cwd=str(sandbox_root),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                     text=True,
                     errors="replace",
                     timeout=max(1.0, deadline - time.monotonic()),
@@ -598,9 +597,7 @@ class RuntimeCapture:
         if "/.deps/" in lower or "/node_modules/" in lower:
             return True
         # Reading code source files (.py) and project packaging manifests during startup
-        if lower.endswith((".py", ".js", ".mjs", ".cjs", ".js.map", ".node", "package.json", ".whl", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "requirements.txt", "pipfile", "poetry.lock")):
-            return True
-        return False
+        return lower.endswith((".py", ".js", ".mjs", ".cjs", ".js.map", ".node", "package.json", ".whl", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "requirements.txt", "pipfile", "poetry.lock"))
 
     @staticmethod
     def _display_path(path: str) -> str:

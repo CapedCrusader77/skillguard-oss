@@ -1,6 +1,5 @@
 import re
 from pathlib import Path
-from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.core.credentials import PROVIDER_PATTERNS, is_placeholder, is_secret_name
@@ -36,15 +35,15 @@ class GithubActionsAnalyzer(BaseAnalyzer):
     vulnerabilities: remote scripts, unpinned actions, hardcoded secrets,
     script injection, and pull request code running with write access.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
         for file_path in iter_files(repo_path, _is_workflow, hidden_dirs={".github"}):
             content = read_text(file_path)
             if content is not None:
                 self._scan_workflow(content, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_workflow(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _scan_workflow(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         script_indent: int | None = None
         runs_for_forks = bool(re.search(r"^\s*(?:-\s*)?pull_request_target\b|^on\s*:.*\bpull_request_target\b", content, re.M))
 
@@ -83,7 +82,7 @@ class GithubActionsAnalyzer(BaseAnalyzer):
             self._check_secret(clean, rel_path, number, findings)
 
     @staticmethod
-    def _check_action(reference: str, rel_path: str, number: int, findings: List[Finding]) -> None:
+    def _check_action(reference: str, rel_path: str, number: int, findings: list[Finding]) -> None:
         if reference.startswith(("./", "/")):
             return
         if reference.startswith("docker://"):
@@ -97,7 +96,7 @@ class GithubActionsAnalyzer(BaseAnalyzer):
             findings.append(make_finding("GHA002", rel_path, number, f"Action not pinned to immutable commit SHA: '{action}' (current version: '{version}')"))
 
     @staticmethod
-    def _check_secret(line: str, rel_path: str, number: int, findings: List[Finding]) -> None:
+    def _check_secret(line: str, rel_path: str, number: int, findings: list[Finding]) -> None:
         provider = next((name for name, pattern in PROVIDER_PATTERNS.items() if pattern.search(line)), None)
         if provider:
             findings.append(make_finding("GHA003", rel_path, number, f"Hardcoded credential detected in workflow file: {provider}"))

@@ -1,7 +1,8 @@
 import json
 import os
-import urllib.request
 import urllib.error
+import urllib.request
+
 from skillguard.analysis.llm_providers.base_provider import BaseProvider, parse_assessment
 
 DEFAULT_MODEL = "gpt-4o-mini"
@@ -12,16 +13,16 @@ class OpenAIProvider(BaseProvider):
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
             raise ValueError("OPENAI_API_KEY environment variable is not set.")
-            
+
         prompt = self.make_prompt(claimed_purpose, observed_capabilities)
         url = "https://api.openai.com/v1/chat/completions"
-        
+
         payload = {
             "model": os.environ.get("OPENAI_MODEL", DEFAULT_MODEL),
             "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_object"}
         }
-        
+
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -32,7 +33,7 @@ class OpenAIProvider(BaseProvider):
             },
             method="POST"
         )
-        
+
         try:
             with urllib.request.urlopen(req, timeout=30) as response:
                 resp_data = json.loads(response.read().decode("utf-8"))
@@ -40,6 +41,6 @@ class OpenAIProvider(BaseProvider):
                 return parse_assessment(text)
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8") if e.fp else ""
-            raise RuntimeError(f"OpenAI API call failed with status {e.code}: {error_body}")
+            raise RuntimeError(f"OpenAI API call failed with status {e.code}: {error_body}") from e
         except Exception as e:
-            raise RuntimeError(f"Failed to communicate with OpenAI API: {e}")
+            raise RuntimeError(f"Failed to communicate with OpenAI API: {e}") from e

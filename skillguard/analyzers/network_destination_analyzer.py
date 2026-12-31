@@ -1,6 +1,5 @@
 import re
 from pathlib import Path
-from typing import List, Set
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.core.files import iter_files, read_text, relative_path
@@ -35,16 +34,16 @@ class NetworkDestinationAnalyzer(BaseAnalyzer):
     Scans source files to extract external network destinations
     (domains, IPs, and URLs) referenced in network requests or configuration.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
         for file_path in iter_files(repo_path, lambda path: path.suffix.lower() in SUPPORTED_CODE_EXTENSIONS):
             content = read_text(file_path)
             if content is not None:
                 self._scan_content(content, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_content(self, content: str, rel_path: str, findings: List[Finding]) -> None:
-        seen: Set[str] = set()
+    def _scan_content(self, content: str, rel_path: str, findings: list[Finding]) -> None:
+        seen: set[str] = set()
         for number, line in enumerate(content.splitlines(), 1):
             clean = line.strip()
             if not clean or clean.startswith(("#", "//", "*", "/*")):

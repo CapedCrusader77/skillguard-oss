@@ -10,9 +10,10 @@ import os
 import re
 import sys
 import tomllib
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from skillguard.analysis.models import BehaviorProfile
 from skillguard.analyzers.mcp_config_analyzer import check_config, configured_servers, parse_jsonc

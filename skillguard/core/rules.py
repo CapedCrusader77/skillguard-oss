@@ -7,8 +7,8 @@ CLI, the HTML dashboard, SARIF, and the docs cannot drift apart.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 SEVERITY_WEIGHTS = {"CRITICAL": 25, "HIGH": 15, "MEDIUM": 5, "LOW": 1}
 SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW")

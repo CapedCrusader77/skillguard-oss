@@ -207,6 +207,5 @@ def test_compare_command(project: Path, tmp_path: Path):
 
 
 def test_open_source_rejects_other_hosts():
-    with pytest.raises(ScanError, match="Only GitHub, npm, and PyPI"):
-        with open_source("https://gitlab.com/a/b"):
-            pass
+    with pytest.raises(ScanError, match="Only GitHub, npm, and PyPI"), open_source("https://gitlab.com/a/b"):
+        pass

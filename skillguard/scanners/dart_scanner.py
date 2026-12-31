@@ -1,8 +1,8 @@
 import re
 from pathlib import Path
-from typing import List
-from skillguard.models.finding import Finding
+
 from skillguard.core.constants import RULE_METADATA
+from skillguard.models.finding import Finding
 
 
 class DartScanner:
@@ -19,9 +19,9 @@ class DartScanner:
             self.relative_path = str(file_path.relative_to(project_root)).replace("\\", "/")
         except ValueError:
             self.relative_path = str(file_path).replace("\\", "/")
-        self.findings: List[Finding] = []
+        self.findings: list[Finding] = []
 
-    def scan(self) -> List[Finding]:
+    def scan(self) -> list[Finding]:
         try:
             content = self.file_path.read_text(encoding="utf-8", errors="ignore")
         except Exception:

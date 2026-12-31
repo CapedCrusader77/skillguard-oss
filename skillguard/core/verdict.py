@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from skillguard.models.finding import Finding
 from skillguard.models.risk import RiskLevel

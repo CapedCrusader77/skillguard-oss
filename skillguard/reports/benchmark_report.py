@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import List, Sequence
 
-from skillguard.models.report import PermissionLevel, RepositoryReport
 from skillguard.core.rules import get_rule
+from skillguard.models.report import PermissionLevel, RepositoryReport
 from skillguard.reports.html_page import (
     asset,
     e,
@@ -31,7 +31,7 @@ _TOP_FINDINGS = 5
 
 
 def write_benchmark_report(
-    reports: List[RepositoryReport],
+    reports: list[RepositoryReport],
     output_path: str = "benchmark_report.html",
     *,
     failed: Sequence[tuple[str, str]] = (),
@@ -41,7 +41,7 @@ def write_benchmark_report(
     return path
 
 
-def render_benchmark_report(reports: List[RepositoryReport], failed: Sequence[tuple[str, str]] = ()) -> str:
+def render_benchmark_report(reports: list[RepositoryReport], failed: Sequence[tuple[str, str]] = ()) -> str:
     ordered = sorted(reports, key=lambda r: (_rank(r.verdict), r.trust_score.overall_score, r.name))
     average = round(sum(r.trust_score.overall_score for r in reports) / len(reports)) if reports else 0
     counts = [(verdict, sum(1 for r in reports if r.verdict == verdict)) for verdict in _VERDICT_ORDER]
@@ -67,7 +67,7 @@ def _count(report: RepositoryReport, severity: str) -> int:
     return sum(f.occurrences for f in report.findings if f.severity.upper() == severity)
 
 
-def _table(reports: List[RepositoryReport]) -> str:
+def _table(reports: list[RepositoryReport]) -> str:
     rows = []
     for report in reports:
         score = report.trust_score.overall_score

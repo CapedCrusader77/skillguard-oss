@@ -2,6 +2,7 @@ import json
 from enum import Enum
 from pathlib import Path
 
+
 class ProjectContext(str, Enum):
     SECURITY_SCANNER = "Security Scanner"
     MCP_SERVER = "MCP Server"

@@ -10,10 +10,10 @@ import fnmatch
 import os
 import time
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Callable, Iterable
 
 from skillguard import __version__
 from skillguard.analysis import (
@@ -133,7 +133,7 @@ def discover(scan_path: Path, *, name: str | None = None, display_path: str | No
         # A skill can consist of nothing but a SKILL.md, and still be hostile.
         groups = {root: []}
 
-    languages = {language: 0 for language in dict.fromkeys(SUPPORTED_EXTENSIONS.values())}
+    languages = dict.fromkeys(dict.fromkeys(SUPPORTED_EXTENSIONS.values()), 0)
     for path in files:
         languages[discover_language(path) or ""] = languages.get(discover_language(path) or "", 0) + 1
 
@@ -562,7 +562,7 @@ def build_report(repositories: list[RepositoryReport], total_files: int, *, targ
         metadata=ScanMetadata(
             tool_version=__version__,
             target=target,
-            generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            generated_at=datetime.now(UTC).isoformat(timespec="seconds"),
             duration_seconds=round(duration, 2),
         ),
         rules={

@@ -1,5 +1,5 @@
-from typing import List, Set
-from skillguard.analysis.models import EvaluationReport, ProjectClaims, BehaviorProfile, ClaimedCategory
+
+from skillguard.analysis.models import BehaviorProfile, ClaimedCategory, EvaluationReport, ProjectClaims
 
 ALLOWED_BEHAVIORS = {
     ClaimedCategory.WEATHER: {"network_access"},
@@ -22,12 +22,12 @@ ALLOWED_BEHAVIORS = {
 
 class TrustEvaluator:
     def evaluate(self, claims: ProjectClaims, behavior: BehaviorProfile) -> EvaluationReport:
-        expected: Set[str] = set()
+        expected: set[str] = set()
         for cat in claims.categories:
             allowed = ALLOWED_BEHAVIORS.get(cat, set())
             expected.update(allowed)
 
-        mismatches: List[str] = []
+        mismatches: list[str] = []
         deductions = 0
 
         # Check mismatches

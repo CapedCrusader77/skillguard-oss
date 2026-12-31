@@ -17,7 +17,7 @@ RULE_SCORES = {
     "subprocess.call": 20,
     "os.system": 20,
     "shell=True": 30,
-    
+
     # Python Network Detection
     "requests.post": 10,
     "requests.get": 5,
@@ -26,13 +26,13 @@ RULE_SCORES = {
     "httpx": 10,
     "urllib": 5,
     "socket": 10,
-    
+
     # Python Filesystem Detection
     "open()": 5,
     "pathlib.Path": 5,
     "os.walk": 10,
     "glob.glob": 5,
-    
+
     # Python Secret/Env Detection
     "os.getenv": 5,
     "os.environ": 5,
@@ -81,7 +81,7 @@ RULE_METADATA = {
     "subprocess.call": {"id": "CMD003", "severity": SEVERITY_HIGH, "category": CAT_COMMAND, "message": "subprocess.call detected"},
     "os.system": {"id": "CMD004", "severity": SEVERITY_HIGH, "category": CAT_COMMAND, "message": "os.system detected"},
     "shell=True": {"id": "CMD005", "severity": SEVERITY_HIGH, "category": CAT_COMMAND, "message": "subprocess executed with shell=True"},
-    
+
     "requests.post": {"id": "NET001", "severity": SEVERITY_MEDIUM, "category": CAT_NETWORK, "message": "requests.post detected"},
     "requests.get": {"id": "NET002", "severity": SEVERITY_LOW, "category": CAT_NETWORK, "message": "requests.get detected"},
     "requests.put": {"id": "NET003", "severity": SEVERITY_MEDIUM, "category": CAT_NETWORK, "message": "requests.put detected"},
@@ -89,12 +89,12 @@ RULE_METADATA = {
     "httpx": {"id": "NET005", "severity": SEVERITY_MEDIUM, "category": CAT_NETWORK, "message": "httpx call detected"},
     "urllib": {"id": "NET006", "severity": SEVERITY_LOW, "category": CAT_NETWORK, "message": "urllib call detected"},
     "socket": {"id": "NET007", "severity": SEVERITY_MEDIUM, "category": CAT_NETWORK, "message": "socket connection detected"},
-    
+
     "open()": {"id": "FIL001", "severity": SEVERITY_LOW, "category": CAT_FILE, "message": "open() detected"},
     "pathlib.Path": {"id": "FIL002", "severity": SEVERITY_LOW, "category": CAT_FILE, "message": "pathlib.Path detected"},
     "os.walk": {"id": "FIL003", "severity": SEVERITY_MEDIUM, "category": CAT_FILE, "message": "os.walk detected"},
     "glob.glob": {"id": "FIL004", "severity": SEVERITY_LOW, "category": CAT_FILE, "message": "glob.glob detected"},
-    
+
     "os.getenv": {"id": "SEC001", "severity": SEVERITY_LOW, "category": CAT_SECRET, "message": "os.getenv detected"},
     "os.environ": {"id": "SEC002", "severity": SEVERITY_LOW, "category": CAT_SECRET, "message": "os.environ detected"},
 

@@ -10,9 +10,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
-from functools import lru_cache
+from collections.abc import Iterable
+from functools import cache
 from importlib.resources import files
-from typing import Iterable
 
 from skillguard import __version__
 from skillguard.core.verdict import DANGEROUS, HIGH_RISK, REVIEW, SAFE
@@ -94,7 +94,7 @@ def meter(label: str, score: int) -> str:
     )
 
 
-@lru_cache(maxsize=None)
+@cache
 def asset(name: str) -> str:
     return files("skillguard.reports").joinpath("assets", name).read_text(encoding="utf-8")
 

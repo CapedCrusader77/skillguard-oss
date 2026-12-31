@@ -1,7 +1,7 @@
 from pathlib import Path
-import pytest
 
 from skillguard.core.repository_discovery import discover_language, get_scan_targets
+
 
 def test_discover_language():
     assert discover_language(Path("test.py")) == "Python"
@@ -32,7 +32,7 @@ def test_recursive_discovery(tmp_path: Path):
     #         worker.py
     #   venv/
     #     lib.py
-    
+
     repo1 = tmp_path / "repo1"
     repo1.mkdir()
     (repo1 / "server.py").write_text("print('hello')", encoding="utf-8")
@@ -42,7 +42,7 @@ def test_recursive_discovery(tmp_path: Path):
     repo2.mkdir()
     (repo2 / "index.ts").write_text("const a = 1;", encoding="utf-8")
     (repo2 / "auth.ts").write_text("const b = 2;", encoding="utf-8")
-    
+
     node_modules = repo2 / "node_modules"
     node_modules.mkdir()
     (node_modules / "vuln.js").write_text("alert(1);", encoding="utf-8")
@@ -86,7 +86,7 @@ def test_git_repo_discovery_priority(tmp_path: Path):
     #   other-git-project/
     #     .git/
     #     index.ts
-    
+
     project1 = tmp_path / "my-git-project"
     project1.mkdir()
     (project1 / ".git").mkdir()
@@ -97,7 +97,7 @@ def test_git_repo_discovery_priority(tmp_path: Path):
     (project2 / ".git").mkdir()
     (project2 / "index.ts").write_text("pass", encoding="utf-8")
 
-    discovered_files, lang_stats, repo_count = get_scan_targets(tmp_path)
+    discovered_files, _, repo_count = get_scan_targets(tmp_path)
 
     # repo_count should be exactly 2 (based on git repos detected)
     assert len(discovered_files) == 2

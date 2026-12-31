@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from skillguard.core.sensitive_paths import is_credential_store
 from skillguard.models.finding import Finding, make_finding
@@ -314,7 +314,7 @@ class DataFlowAnalyzer:
         """Labels of concatenated text. A fixed beginning demotes PARAM to TAIL."""
         result = _EMPTY
         fixed_start = False
-        for index, (labels, node) in enumerate(zip(parts, nodes)):
+        for index, (labels, node) in enumerate(zip(parts, nodes, strict=True)):
             if index == 0:
                 fixed_start = not labels & {PARAM} and not (isinstance(node, ast.Constant) and not node.value)
                 result |= labels
@@ -370,7 +370,7 @@ class DataFlowAnalyzer:
         parameters = [argument.arg for argument in [*function.args.posonlyargs, *function.args.args]]
         if parameters and parameters[0] in {"self", "cls"}:
             parameters = parameters[1:]
-        arguments = {name: labels for name, labels in zip(parameters, positional)}
+        arguments = dict(zip(parameters, positional, strict=False))
         known = set(parameters) | {argument.arg for argument in function.args.kwonlyargs}
         arguments.update({name: labels for name, labels in keywords.items() if name in known})
         return self._function(function, arguments)

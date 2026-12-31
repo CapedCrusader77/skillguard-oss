@@ -1,10 +1,8 @@
-import json
 from pathlib import Path
-from skillguard.models.finding import Finding
-from skillguard.models.report import Report, PermissionLevel, PermissionFootprint, RepositoryReport
-from skillguard.models.risk import RiskLevel
+
 from skillguard.core.repository_discovery import group_files_by_repository
-from skillguard.core.trust_score import calculate_trust_score, TrustScoreReport
+from skillguard.models.risk import RiskLevel
+
 
 def test_group_files_by_repository(tmp_path: Path):
     # Setup mock repositories:

@@ -3,14 +3,13 @@
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
-from rich import box
 
 from skillguard import __version__
 from skillguard.analysis.benchmark_runtime import run_runtime_benchmark
@@ -26,8 +25,10 @@ from skillguard.engine import (
     aggregate_findings,
     discover,
     max_level,
-    scan as run_scan,
     scan_discovered,
+)
+from skillguard.engine import (
+    scan as run_scan,
 )
 from skillguard.models.report import Report, RepositoryReport
 from skillguard.reports import write_html_report, write_report_json
@@ -36,7 +37,7 @@ from skillguard.reports.markdown_report import write_markdown_report
 from skillguard.reports.sarif_report import write_sarif_report
 from skillguard.sources import Source, open_source
 
-__all__ = ["app", "aggregate_findings", "max_level"]
+__all__ = ["aggregate_findings", "app", "max_level"]
 
 # Initialize Rich console
 console = Console()
@@ -64,12 +65,12 @@ def version():
 class Outputs:
     """Where to write each report format; None means not requested."""
 
-    json: Optional[str] = None
-    html: Optional[str] = None
-    sarif: Optional[str] = None
-    markdown: Optional[str] = None
-    new_baseline: Optional[str] = None
-    written: List[str] = field(default_factory=list)
+    json: str | None = None
+    html: str | None = None
+    sarif: str | None = None
+    markdown: str | None = None
+    new_baseline: str | None = None
+    written: list[str] = field(default_factory=list)
 
     def write(self, report: Report) -> None:
         targets = (
@@ -113,18 +114,18 @@ def scan(
     runtime_timeout: float = typer.Option(10.0, "--runtime-timeout", min=0.1, help="Maximum runtime verification duration in seconds"),
     output: str = typer.Option("report.json", "--output", "-o", help="Path to save the JSON report if generated", rich_help_panel="Reports"),
     html_output: str = typer.Option("report.html", "--html-output", help="Path to save the HTML report if generated", rich_help_panel="Reports"),
-    sarif: Optional[str] = typer.Option(None, "--sarif", metavar="PATH", help="Write a SARIF report for GitHub code scanning", rich_help_panel="Reports"),
-    markdown: Optional[str] = typer.Option(None, "--markdown", metavar="PATH", help="Write a Markdown summary for pull requests", rich_help_panel="Reports"),
-    fail_on: Optional[str] = typer.Option(
+    sarif: str | None = typer.Option(None, "--sarif", metavar="PATH", help="Write a SARIF report for GitHub code scanning", rich_help_panel="Reports"),
+    markdown: str | None = typer.Option(None, "--markdown", metavar="PATH", help="Write a Markdown summary for pull requests", rich_help_panel="Reports"),
+    fail_on: str | None = typer.Option(
         None, "--fail-on", metavar="LEVEL",
         help=f"Exit with code 1 when a finding of this severity exists: {', '.join(FAIL_ON_CHOICES)} [default: dangerous]",
         rich_help_panel="Gates",
     ),
-    min_trust: Optional[int] = typer.Option(None, "--min-trust", min=0, max=100, help="Exit with code 1 when the trust score is lower", rich_help_panel="Gates"),
-    baseline: Optional[str] = typer.Option(None, "--baseline", metavar="PATH", help="Ignore findings accepted in this baseline file", rich_help_panel="Gates"),
-    new_baseline: Optional[str] = typer.Option(None, "--write-baseline", metavar="PATH", help="Accept the current findings into a new baseline file", rich_help_panel="Gates"),
-    exclude: Optional[List[str]] = typer.Option(None, "--exclude", metavar="GLOB", help="Skip matching paths; can be repeated"),
-    config: Optional[str] = typer.Option(None, "--config", metavar="PATH", help="Read defaults from a TOML file. Never loaded automatically"),
+    min_trust: int | None = typer.Option(None, "--min-trust", min=0, max=100, help="Exit with code 1 when the trust score is lower", rich_help_panel="Gates"),
+    baseline: str | None = typer.Option(None, "--baseline", metavar="PATH", help="Ignore findings accepted in this baseline file", rich_help_panel="Gates"),
+    new_baseline: str | None = typer.Option(None, "--write-baseline", metavar="PATH", help="Accept the current findings into a new baseline file", rich_help_panel="Gates"),
+    exclude: list[str] | None = typer.Option(None, "--exclude", metavar="GLOB", help="Skip matching paths; can be repeated"),
+    config: str | None = typer.Option(None, "--config", metavar="PATH", help="Read defaults from a TOML file. Never loaded automatically"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Print only the verdict and the saved files"),
 ):
     """
@@ -195,7 +196,7 @@ def scan(
     raise typer.Exit(code=1 if failures else 0)
 
 
-def gate_failures(report: Report, fail_on: str, min_trust: Optional[int]) -> List[str]:
+def gate_failures(report: Report, fail_on: str, min_trust: int | None) -> list[str]:
     """Reasons this report should fail a build; empty when it passes."""
     failures = []
     summary = report.portfolio_summary
@@ -213,7 +214,7 @@ def gate_failures(report: Report, fail_on: str, min_trust: Optional[int]) -> Lis
     return failures
 
 
-def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Optional[Report]:
+def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Report | None:
     discovery: Discovery = discover(source.path, name=source.name, display_path=shown if source.name else None, exclude=options.exclude)
     if not discovery.targets:
         return None
@@ -238,9 +239,9 @@ def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Optio
 @app.command()
 def audit(
     packages: bool = typer.Option(False, "--packages", help="Also download and scan the npm and PyPI packages of the configured servers"),
-    json_output: Optional[str] = typer.Option(None, "--json", metavar="PATH", help="Write a JSON report"),
-    html_output: Optional[str] = typer.Option(None, "--html", metavar="PATH", help="Write an HTML report"),
-    home: Optional[str] = typer.Option(None, "--home", metavar="PATH", help="Look in this home directory instead of yours"),
+    json_output: str | None = typer.Option(None, "--json", metavar="PATH", help="Write a JSON report"),
+    html_output: str | None = typer.Option(None, "--html", metavar="PATH", help="Write an HTML report"),
+    home: str | None = typer.Option(None, "--home", metavar="PATH", help="Look in this home directory instead of yours"),
 ):
     """
     Check the MCP servers and skills already installed on this computer.
@@ -288,8 +289,8 @@ def audit(
 
 @app.command()
 def rules(
-    category: Optional[str] = typer.Option(None, "--category", "-c", help="Show one category, for example 'agent' or 'network'"),
-    severity: Optional[str] = typer.Option(None, "--severity", "-s", help="Show one severity, for example 'critical'"),
+    category: str | None = typer.Option(None, "--category", "-c", help="Show one category, for example 'agent' or 'network'"),
+    severity: str | None = typer.Option(None, "--severity", "-s", help="Show one severity, for example 'critical'"),
 ):
     """
     List every rule SkillGuard checks.
@@ -374,8 +375,8 @@ def benchmark(
         raise typer.Exit(code=0)
     console.print(f"Found [bold cyan]{len(urls)}[/bold cyan] repositories to benchmark.\n")
 
-    reports: List[RepositoryReport] = []
-    failed: List[tuple[str, str]] = []
+    reports: list[RepositoryReport] = []
+    failed: list[tuple[str, str]] = []
     for index, url in enumerate(urls, 1):
         console.print(f"[bold blue]\\[{index}/{len(urls)}] Scanning repository:[/] [cyan]{escape(url)}[/cyan]")
         try:

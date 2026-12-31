@@ -1,21 +1,20 @@
 import json
 import subprocess
-import shutil
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
+
 import pytest
 from typer.testing import CliRunner
 
 from skillguard.app import app
 from skillguard.core.github_scanner import (
-    is_github_url,
-    get_repository_name,
-    clone_repository,
-    cleanup_repository,
-    GitHubScannerError,
+    CloneFailureError,
     GitNotInstalledError,
     InvalidGitHubURLError,
-    CloneFailureError
+    cleanup_repository,
+    clone_repository,
+    get_repository_name,
+    is_github_url,
 )
 
 runner = CliRunner()
@@ -39,7 +38,7 @@ def test_get_repository_name():
     assert get_repository_name("https://github.com/user/repo") == "repo"
     assert get_repository_name("https://github.com/user/repo.git") == "repo"
     assert get_repository_name("git@github.com:user/repo.git") == "repo"
-    
+
     with pytest.raises(InvalidGitHubURLError):
         get_repository_name("https://gitlab.com/user/repo")
 
@@ -48,10 +47,10 @@ def test_get_repository_name():
 def test_clone_repository_success(mock_run, mock_which):
     mock_which.return_value = "/usr/bin/git"
     mock_run.return_value = MagicMock(returncode=0)
-    
+
     temp_dir = "/tmp/fake_dir"
     res = clone_repository("https://github.com/user/repo", temp_dir)
-    
+
     assert res == Path(temp_dir)
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
@@ -64,7 +63,7 @@ def test_clone_repository_success(mock_run, mock_which):
 @patch("shutil.which")
 def test_clone_repository_git_missing(mock_which):
     mock_which.return_value = None
-    
+
     with pytest.raises(GitNotInstalledError):
         clone_repository("https://github.com/user/repo", "/tmp/fake_dir")
 
@@ -72,7 +71,7 @@ def test_clone_repository_git_missing(mock_which):
 @patch("subprocess.run")
 def test_clone_repository_failures(mock_run, mock_which):
     mock_which.return_value = "/usr/bin/git"
-    
+
     # Mock network failure
     mock_run.side_effect = subprocess.CalledProcessError(
         returncode=128,
@@ -82,7 +81,7 @@ def test_clone_repository_failures(mock_run, mock_which):
     with pytest.raises(CloneFailureError) as exc_info:
         clone_repository("https://github.com/user/repo", "/tmp/fake_dir")
     assert "Network failure" in str(exc_info.value)
-    
+
     # Mock private repo / access denied
     mock_run.side_effect = subprocess.CalledProcessError(
         returncode=128,
@@ -92,7 +91,7 @@ def test_clone_repository_failures(mock_run, mock_which):
     with pytest.raises(CloneFailureError) as exc_info:
         clone_repository("https://github.com/user/repo", "/tmp/fake_dir")
     assert "Failed to access repository" in str(exc_info.value)
-    
+
     # Mock general error
     mock_run.side_effect = subprocess.CalledProcessError(
         returncode=1,

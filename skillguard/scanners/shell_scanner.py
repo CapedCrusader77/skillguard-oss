@@ -2,7 +2,6 @@
 
 import re
 from pathlib import Path
-from typing import List
 
 from skillguard.core.files import relative_path
 from skillguard.core.sensitive_paths import is_credential_store
@@ -47,12 +46,12 @@ class ShellScanner:
         self.file_path = file_path
         self.relative_path = relative_path(file_path, project_root).replace("\\", "/")
 
-    def scan(self) -> List[Finding]:
+    def scan(self) -> list[Finding]:
         try:
             content = self.file_path.read_text(encoding="utf-8", errors="ignore")
         except OSError as error:
             return [make_finding("COV001", self.relative_path, 1, f"File could not be read: {error.strerror or error}")]
-        findings: List[Finding] = []
+        findings: list[Finding] = []
 
         def add(rule_id: str, number: int, message: str, **options) -> None:
             findings.append(make_finding(rule_id, self.relative_path, number, message, **options))

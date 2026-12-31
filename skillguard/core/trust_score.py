@@ -1,10 +1,12 @@
 from pathlib import Path
-from typing import List, Set
+
 from pydantic import BaseModel, Field
-from skillguard.models.finding import Finding
-from skillguard.analysis.models import BehaviorProfile
+
 from skillguard.analysis.context_analyzer import ContextAnalyzer, ProjectContext
-from skillguard.analysis.project_profiler import ProjectProfiler, ProjectType, Capability
+from skillguard.analysis.models import BehaviorProfile
+from skillguard.analysis.project_profiler import Capability, ProjectProfiler, ProjectType
+from skillguard.models.finding import Finding
+
 
 class TrustScoreReport(BaseModel):
     overall_score: int = Field(..., description="Overall Trust Score (0-100)")
@@ -14,9 +16,9 @@ class TrustScoreReport(BaseModel):
     network_risk: int = Field(..., description="Network Risk category score")
     container_security: int = Field(..., description="Container Security category score")
     agent_safety: int = Field(100, description="Agent Safety category score (instructions and MCP configuration)")
-    top_risks: List[str] = Field(default_factory=list, description="Top risks list")
-    most_common_behaviors: List[str] = Field(default_factory=list, description="Most common behaviors list")
-    reasons: List[str] = Field(default_factory=list, description="Trust explanation reasons (+ / -)")
+    top_risks: list[str] = Field(default_factory=list, description="Top risks list")
+    most_common_behaviors: list[str] = Field(default_factory=list, description="Most common behaviors list")
+    reasons: list[str] = Field(default_factory=list, description="Trust explanation reasons (+ / -)")
 
 SEVERITY_DEDUCTIONS = {
     "CRITICAL": 25,
@@ -24,8 +26,8 @@ SEVERITY_DEDUCTIONS = {
 }
 
 def calculate_trust_score(
-    findings: List[Finding],
-    repo_path: Path = None,
+    findings: list[Finding],
+    repo_path: Path | None = None,
     *,
     behavior: BehaviorProfile | None = None,
     full_analysis: bool = True,
@@ -42,7 +44,7 @@ def calculate_trust_score(
     # 1. Determine project context and profile type
     project_context = ProjectContext.GENERIC
     project_type = ProjectType.GENERIC
-    
+
     if repo_path:
         try:
             project_context = ContextAnalyzer().analyze_context(repo_path)
@@ -88,7 +90,7 @@ def calculate_trust_score(
         # Relax file rules in self-scan mode
         if project_context in {ProjectContext.SECURITY_SCANNER, ProjectContext.CLI_TOOL} and f.id in filesystem_exempt_ids:
             continue
-            
+
         trust_cat = category_map.get(f.category, "Code Safety")
         if trust_cat not in category_findings:
             category_findings[trust_cat] = {}
@@ -100,7 +102,7 @@ def calculate_trust_score(
         for fid, count in id_counts.items():
             severity = next(f.severity for f in findings if f.id == fid)
             base_ded = SEVERITY_DEDUCTIONS.get(severity.upper(), 0)
-            
+
             if count >= 2:
                 deduction += base_ded + max(1, int(0.2 * base_ded))
             elif count == 1:
@@ -108,7 +110,7 @@ def calculate_trust_score(
         scores[trust_cat] -= deduction
 
     # Evaluate active capabilities from findings & behavior analyzer
-    active_capabilities: Set[Capability] = set()
+    active_capabilities: set[Capability] = set()
     if behavior is None:
         try:
             from skillguard.analysis.behavior_analyzer import BehaviorAnalyzer
@@ -137,7 +139,7 @@ def calculate_trust_score(
 
     # Calculate unexpected capability deductions (15 points each)
     unexpected = ProjectProfiler().get_unexpected_capabilities(project_type, active_capabilities)
-    
+
     # Filesystem unexpected check is skipped in self-scan mode
     if project_context in {ProjectContext.SECURITY_SCANNER, ProjectContext.CLI_TOOL}:
         unexpected.discard(Capability.FILESYSTEM)
@@ -158,12 +160,12 @@ def calculate_trust_score(
     # The five code categories are averaged. Agent Safety is deducted in full:
     # text that manipulates the model undermines every other result.
     code_scores = [score for name, score in scores.items() if name != "Agent Safety"]
-    overall = int(round(sum(code_scores) / len(code_scores))) - (100 - scores["Agent Safety"])
+    overall = round(sum(code_scores) / len(code_scores)) - (100 - scores["Agent Safety"])
     overall = max(0, overall)
 
     # Extract Top Risks (restricted to HIGH/CRITICAL)
     sorted_findings = sorted(
-        security_findings, 
+        security_findings,
         key=lambda x: {"CRITICAL": 4, "HIGH": 3}.get(x.severity.upper(), 0),
         reverse=True
     )
@@ -175,9 +177,9 @@ def calculate_trust_score(
         if f.id not in seen_risk_ids:
             seen_risk_ids.add(f.id)
             top_risks.append(f"[{f.severity.upper()}] {f.message}")
-            
+
     # Include unexpected capabilities as top risks if no actual exploits
-    for cap in sorted(list(unexpected)):
+    for cap in sorted(unexpected):
         if len(top_risks) >= 3:
             break
         top_risks.append(f"[UNEXPECTED] Undeclared capability: {cap.value}")
@@ -189,7 +191,7 @@ def calculate_trust_score(
     behavior_counts = {}
     for f in findings:
         behavior_counts[f.message] = behavior_counts.get(f.message, 0) + 1
-        
+
     sorted_behaviors = sorted(behavior_counts.items(), key=lambda x: x[1], reverse=True)
     most_common_behaviors = []
     for msg, count in sorted_behaviors[:3]:
@@ -199,7 +201,7 @@ def calculate_trust_score(
     ids = {f.id for f in findings}
     reasons = []
 
-    def explain(rule_ids: Set[str], good: str, bad: str) -> None:
+    def explain(rule_ids: set[str], good: str, bad: str) -> None:
         reasons.append(f"- {bad}" if ids & rule_ids else f"+ {good}")
 
     if any(f.category == "COMMAND_EXECUTION" for f in findings):
@@ -218,7 +220,7 @@ def calculate_trust_score(
     else:
         reasons.append("? Not checked: secrets, dependencies, containers, workflows (use --full)")
 
-    for cap in sorted(list(unexpected)):
+    for cap in sorted(unexpected):
         reasons.append(f"- Unexpected capability: {cap.value}")
 
     return TrustScoreReport(

@@ -7,7 +7,7 @@ import re
 import secrets
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from skillguard.models.report import Report
@@ -60,7 +60,7 @@ class ScanStore:
             return None  # damaged, or written by an incompatible version
 
     def save(self, report: Report) -> str:
-        scan_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}"[:-3] + f"-{secrets.token_hex(4)}"
+        scan_id = f"{datetime.now(UTC):%Y%m%dT%H%M%S%f}"[:-3] + f"-{secrets.token_hex(4)}"
         path = self.directory / f"{scan_id}.json"
         # Reports quote source code, so other users must not be able to read them.
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -99,7 +99,7 @@ class ScanStore:
 
 
 def _summarize(scan_id: str, report: Report) -> ScanEntry:
-    created = datetime.strptime(scan_id.partition("-")[0], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+    created = datetime.strptime(scan_id.partition("-")[0], "%Y%m%dT%H%M%S%f").replace(tzinfo=UTC)
     return ScanEntry(
         id=scan_id,
         target=report.metadata.target if report.metadata else "",

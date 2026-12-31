@@ -1,7 +1,7 @@
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Set, Dict
+
 
 class ProjectType(str, Enum):
     FRONTEND = "Frontend App"
@@ -23,7 +23,7 @@ class Capability(str, Enum):
     CONTAINER = "Container Management"
     GIT = "Git Operations"
 
-EXPECTED_CAPABILITIES: Dict[ProjectType, Set[Capability]] = {
+EXPECTED_CAPABILITIES: dict[ProjectType, set[Capability]] = {
     ProjectType.FRONTEND: {Capability.NETWORK, Capability.ENVIRONMENT},
     ProjectType.BACKEND: {Capability.NETWORK, Capability.ENVIRONMENT, Capability.FILESYSTEM, Capability.DATABASE},
     ProjectType.CLI: {Capability.FILESYSTEM, Capability.ENVIRONMENT, Capability.COMMAND, Capability.GIT},
@@ -37,7 +37,7 @@ EXPECTED_CAPABILITIES: Dict[ProjectType, Set[Capability]] = {
 class ProjectProfiler:
     def profile_project(self, repo_path: Path) -> ProjectType:
         root_dir = repo_path.parent if repo_path.is_file() else repo_path
-        
+
         # 1. Self-scan: only the project's own directory name counts
         if "skillguard" in root_dir.resolve().name.lower():
             return ProjectType.SECURITY_SCANNER
@@ -134,6 +134,6 @@ class ProjectProfiler:
 
         return ProjectType.GENERIC
 
-    def get_unexpected_capabilities(self, project_type: ProjectType, active_capabilities: Set[Capability]) -> Set[Capability]:
+    def get_unexpected_capabilities(self, project_type: ProjectType, active_capabilities: set[Capability]) -> set[Capability]:
         expected = EXPECTED_CAPABILITIES.get(project_type, set())
         return active_capabilities - expected

@@ -2,7 +2,6 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import List, Dict, Set, Tuple, Optional
 
 IGNORE_DIRS = {
     "node_modules",
@@ -63,9 +62,9 @@ FLUTTER_STRUCTURAL_DIRS = {
 BUILD_DIRS = {"dist", "build", "out", "target"}
 
 
-def package_entry_points(data: Dict) -> List[str]:
+def package_entry_points(data: dict) -> list[str]:
     """Files npm runs or loads for a package: main, module, bin, and exports."""
-    found: List[str] = []
+    found: list[str] = []
 
     def collect(value: object) -> None:
         if isinstance(value, str) and re.search(r"\.[cm]?js$", value):
@@ -81,7 +80,7 @@ def package_entry_points(data: Dict) -> List[str]:
     return found
 
 
-def _shipped_build_dirs(directory: Path) -> Set[str]:
+def _shipped_build_dirs(directory: Path) -> set[str]:
     """Build directories that this package's manifest names as its entry point."""
     try:
         data = json.loads((directory / "package.json").read_text(encoding="utf-8", errors="ignore"))
@@ -92,7 +91,7 @@ def _shipped_build_dirs(directory: Path) -> Set[str]:
     return {entry.split("/")[0] for entry in package_entry_points(data)} & BUILD_DIRS
 
 
-def visible_directories(directory: Path, names: List[str], filenames: List[str], hidden: Set[str] = frozenset()) -> List[str]:
+def visible_directories(directory: Path, names: list[str], filenames: list[str], hidden: set[str] = frozenset()) -> list[str]:
     """Sub-directories worth scanning, in a stable order."""
     kept = {
         name for name in names
@@ -139,13 +138,13 @@ def discover_language(file_path: Path) -> str | None:
         return EXTENSIBLE_EXTENSIONS[ext]
     return None
 
-def detect_flutter_roots(root_path: Path) -> Set[Path]:
+def detect_flutter_roots(root_path: Path) -> set[Path]:
     """
     Recursively scan root_path for directories containing pubspec.yaml.
     Each such directory is a Flutter/Dart project root and should be
     treated as a single repository regardless of its internal structure.
     """
-    flutter_roots: Set[Path] = set()
+    flutter_roots: set[Path] = set()
     if root_path.is_file():
         return flutter_roots
 
@@ -172,7 +171,7 @@ def _leaves_root(path: Path, root: Path) -> bool:
         return True
 
 
-def discover_files(root_path: Path) -> Tuple[List[Path], Set[Path], Set[Path]]:
+def discover_files(root_path: Path) -> tuple[list[Path], set[Path], set[Path]]:
     """
     Recursively discover all supported files in every nested directory.
     Returns:
@@ -180,9 +179,9 @@ def discover_files(root_path: Path) -> Tuple[List[Path], Set[Path], Set[Path]]:
         - A set of paths identified as Git repositories (containing a .git directory).
         - A set of paths identified as Flutter project roots (containing pubspec.yaml).
     """
-    discovered_files: List[Path] = []
-    git_repos: Set[Path] = set()
-    flutter_roots: Set[Path] = set()
+    discovered_files: list[Path] = []
+    git_repos: set[Path] = set()
+    flutter_roots: set[Path] = set()
 
     # If the path is a single file, handle it immediately
     if root_path.is_file():
@@ -223,7 +222,7 @@ def discover_files(root_path: Path) -> Tuple[List[Path], Set[Path], Set[Path]]:
 
     return discovered_files, git_repos, flutter_roots
 
-def get_scan_targets(root_path: Path) -> Tuple[List[Path], Dict[str, int], int]:
+def get_scan_targets(root_path: Path) -> tuple[list[Path], dict[str, int], int]:
     """
     Discovers all supported files under root_path, aggregates language counts,
     and calculates the number of distinct repositories found.
@@ -236,7 +235,7 @@ def get_scan_targets(root_path: Path) -> Tuple[List[Path], Dict[str, int], int]:
     discovered_files, git_repos, flutter_roots = discover_files(path)
 
     # Step 2: Aggregate language stats
-    lang_stats: Dict[str, int] = {lang: 0 for lang in SUPPORTED_EXTENSIONS.values()}
+    lang_stats: dict[str, int] = dict.fromkeys(SUPPORTED_EXTENSIONS.values(), 0)
     for f in discovered_files:
         lang = discover_language(f)
         if lang:
@@ -260,7 +259,7 @@ def get_scan_targets(root_path: Path) -> Tuple[List[Path], Dict[str, int], int]:
     else:
         # Heuristic: Count immediate subdirectories that contain discovered files,
         # excluding Flutter structural dirs, plus root if it has direct files.
-        active_subdirs: Set[Path] = set()
+        active_subdirs: set[Path] = set()
         has_root_files = False
 
         for f in discovered_files:
@@ -291,10 +290,10 @@ def get_scan_targets(root_path: Path) -> Tuple[List[Path], Dict[str, int], int]:
 
 def group_files_by_repository(
     root_path: Path,
-    discovered_files: List[Path],
-    git_repos: Set[Path],
-    flutter_roots: Optional[Set[Path]] = None,
-) -> Dict[Path, List[Path]]:
+    discovered_files: list[Path],
+    git_repos: set[Path],
+    flutter_roots: set[Path] | None = None,
+) -> dict[Path, list[Path]]:
     """
     Groups discovered files under their respective repository root directories.
 
@@ -307,10 +306,10 @@ def group_files_by_repository(
     if root_path.is_file():
         return {root_path.parent: [root_path]}
 
-    repos: Dict[Path, List[Path]] = {}
+    repos: dict[Path, list[Path]] = {}
 
     # Merge git repos and flutter roots into a single set of project roots
-    all_roots: Set[Path] = set(git_repos)
+    all_roots: set[Path] = set(git_repos)
     if flutter_roots:
         all_roots |= flutter_roots
     if not all_roots and is_project_root(root_path):
@@ -337,11 +336,8 @@ def group_files_by_repository(
                 parts = relative.parts
                 if len(parts) > 1:
                     first_dir = parts[0]
-                    if first_dir in FLUTTER_STRUCTURAL_DIRS:
-                        # Belongs to the parent directory (the Flutter project root)
-                        repo_path = root_path
-                    else:
-                        repo_path = root_path / first_dir
+                    # A Flutter structural directory belongs to the project above it.
+                    repo_path = root_path if first_dir in FLUTTER_STRUCTURAL_DIRS else root_path / first_dir
                 else:
                     repo_path = root_path
                 repos.setdefault(repo_path, []).append(f)

@@ -1,8 +1,9 @@
 import ipaddress
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator, List
+from typing import Any
 from urllib.parse import urlsplit
 
 from skillguard.analyzers.agent_instruction_analyzer import AGENT_DIRS
@@ -56,8 +57,8 @@ class McpConfigAnalyzer(BaseAnalyzer):
 
         return iter_files(repo_path, wanted, hidden_dirs=AGENT_DIRS)
 
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
         for path in self._config_files(repo_path):
             text = read_text(path)
             if text is None:
@@ -71,13 +72,13 @@ class McpConfigAnalyzer(BaseAnalyzer):
         return findings
 
 
-def check_config(path: Path, data: dict[str, Any]) -> List[Finding]:
+def check_config(path: Path, data: dict[str, Any]) -> list[Finding]:
     """Check one configuration file that has already been parsed."""
     return _check(path.name, path.read_text(encoding="utf-8", errors="ignore"), data)
 
 
-def _check(file: str, text: str, data: dict[str, Any]) -> List[Finding]:
-    findings: List[Finding] = []
+def _check(file: str, text: str, data: dict[str, Any]) -> list[Finding]:
+    findings: list[Finding] = []
     check = _ConfigCheck(file, text, findings)
     for name, server in configured_servers(data):
         check.server(name, server)
@@ -147,7 +148,7 @@ def unpinned_package(command: str, args: list[str]) -> str | None:
 
 
 class _ConfigCheck:
-    def __init__(self, file: str, text: str, findings: List[Finding]):
+    def __init__(self, file: str, text: str, findings: list[Finding]):
         self.file = file
         self.text = text
         self.findings = findings

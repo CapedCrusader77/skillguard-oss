@@ -1,18 +1,18 @@
 import re
 from pathlib import Path
-from typing import List
+
 from skillguard.analysis.models import BehaviorProfile
-from skillguard.models.finding import Finding
 from skillguard.core.credentials import is_secret_name
 from skillguard.core.files import read_text
 from skillguard.core.repository_discovery import get_scan_targets
+from skillguard.models.finding import Finding
 
 # Rules that only say "an environment variable is read here".
 ENVIRONMENT_RULES = {"SEC001", "SEC002", "SEC102", "SEC201"}
 
 
 class BehaviorAnalyzer:
-    def analyze_behavior(self, repo_path: Path, findings: List[Finding], *, files: List[Path] | None = None) -> BehaviorProfile:
+    def analyze_behavior(self, repo_path: Path, findings: list[Finding], *, files: list[Path] | None = None) -> BehaviorProfile:
         """
         Infer capabilities from findings and imports. Pass ``files`` to limit the
         analysis to one repository; otherwise everything below ``repo_path`` counts.
@@ -34,13 +34,13 @@ class BehaviorAnalyzer:
         for f in findings:
             cat = f.category.upper()
             fid = f.id.upper()
-            
+
             if cat == "FILE_SYSTEM" or fid in {"DKR005"}:
                 filesystem = True
-            
+
             if cat == "NETWORK" or fid in {"NET201"}:
                 network = True
-                
+
             if fid in ENVIRONMENT_RULES:
                 environment_access = True
                 # Reading LOG_LEVEL is configuration. Without the source line
@@ -73,7 +73,7 @@ class BehaviorAnalyzer:
         re_browser = re.compile(r"\b(playwright|puppeteer|selenium|browser_use|webdriver|browser_cookie3)\b", re.IGNORECASE)
         re_cmd = re.compile(r"\b(subprocess|os\.system|child_process|execSync|spawn|exec|sh|pexpect)\b", re.IGNORECASE)
         re_env = re.compile(r"\b(process\.env|os\.environ|os\.getenv|getenv|dotenv)\b", re.IGNORECASE)
-        
+
         for file_path in files:
             if file_path.suffix.lower() not in {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}:
                 continue
@@ -86,7 +86,7 @@ class BehaviorAnalyzer:
                 clean = line.strip()
                 if not clean or clean.startswith("#") or clean.startswith("//"):
                     continue
-                
+
                 is_import = re_import.search(clean) is not None
 
                 # Check DB imports / calls

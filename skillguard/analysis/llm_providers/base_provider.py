@@ -63,7 +63,7 @@ class BaseProvider(ABC):
         capabilities_str = "\n".join(f"- {k}: {'Yes' if v else 'No'}" for k, v in observed_capabilities.items() if v)
         if not capabilities_str:
             capabilities_str = "- None"
-            
+
         # The purpose is written by the author of the scanned project, so it is
         # delimited, length-limited, and declared untrusted.
         purpose = " ".join(claimed_purpose.split()).replace("<", "(").replace(">", ")")[:MAX_PURPOSE_CHARS]

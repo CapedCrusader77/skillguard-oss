@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import PurePath
 
 from skillguard.core.diff import ReportDiff
@@ -41,7 +41,7 @@ def _document(title: str, current: str, content: str, token: str) -> str:
 
 
 def _when(moment: datetime) -> str:
-    seconds = max(0, int((datetime.now(timezone.utc) - moment).total_seconds()))
+    seconds = max(0, int((datetime.now(UTC) - moment).total_seconds()))
     if seconds < 60:
         text = "just now"
     elif seconds < 3600:

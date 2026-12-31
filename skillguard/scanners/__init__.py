@@ -1,17 +1,16 @@
 from pathlib import Path
-from typing import List
 
 from skillguard.models.finding import Finding
-from skillguard.scanners.python_scanner import BaseDetector, scan_file
 from skillguard.scanners.code_detector import CodeExecutionDetector
 from skillguard.scanners.command_detector import CommandDetector
-from skillguard.scanners.file_detector import FileDetector
-from skillguard.scanners.network_detector import NetworkDetector
-from skillguard.scanners.secret_detector import SecretDetector
-from skillguard.scanners.javascript_scanner import JavaScriptScanner
-from skillguard.scanners.typescript_scanner import TypeScriptScanner
 from skillguard.scanners.dart_scanner import DartScanner
+from skillguard.scanners.file_detector import FileDetector
+from skillguard.scanners.javascript_scanner import JavaScriptScanner
+from skillguard.scanners.network_detector import NetworkDetector
+from skillguard.scanners.python_scanner import BaseDetector, scan_file
+from skillguard.scanners.secret_detector import SecretDetector
 from skillguard.scanners.shell_scanner import ShellScanner
+from skillguard.scanners.typescript_scanner import TypeScriptScanner
 
 _SCANNERS = {
     "Python": scan_file,
@@ -22,7 +21,7 @@ _SCANNERS = {
 }
 
 
-def scan_source_file(file_path: Path, project_root: Path) -> List[Finding]:
+def scan_source_file(file_path: Path, project_root: Path) -> list[Finding]:
     """Scan one source file with the scanner for its language."""
     from skillguard.core.files import MAX_FILE_BYTES, relative_path
     from skillguard.core.repository_discovery import discover_language
@@ -43,15 +42,15 @@ def scan_source_file(file_path: Path, project_root: Path) -> List[Finding]:
 
 __all__ = [
     "BaseDetector",
-    "scan_file",
-    "scan_source_file",
     "CodeExecutionDetector",
     "CommandDetector",
+    "DartScanner",
     "FileDetector",
+    "JavaScriptScanner",
     "NetworkDetector",
     "SecretDetector",
-    "JavaScriptScanner",
-    "TypeScriptScanner",
-    "DartScanner",
     "ShellScanner",
+    "TypeScriptScanner",
+    "scan_file",
+    "scan_source_file",
 ]

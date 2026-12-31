@@ -1,6 +1,5 @@
 import re
 from pathlib import Path
-from typing import List
 
 from skillguard.core.credentials import excerpt_around
 from skillguard.core.files import relative_path
@@ -180,12 +179,12 @@ class JavaScriptScanner:
         self.file_path = file_path
         self.project_root = project_root
         self.relative_path = relative_path(file_path, project_root).replace("\\", "/")
-        self.findings: List[Finding] = []
+        self.findings: list[Finding] = []
         self._seen: set[tuple[str, int]] = set()
         self._line = ""
         self.minified = False
 
-    def scan(self) -> List[Finding]:
+    def scan(self) -> list[Finding]:
         try:
             content = self.file_path.read_text(encoding="utf-8", errors="ignore")
         except OSError as error:

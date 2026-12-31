@@ -103,8 +103,7 @@ def clone_repository(url: str, temp_dir: str) -> Path:
     try:
         subprocess.run(
             command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             check=True,
             timeout=CLONE_TIMEOUT_SECONDS,
@@ -112,19 +111,19 @@ def clone_repository(url: str, temp_dir: str) -> Path:
             # on an interactive username prompt.
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
-    except subprocess.TimeoutExpired:
-        raise CloneFailureError(f"Cloning took longer than {CLONE_TIMEOUT_SECONDS} seconds and was stopped.")
+    except subprocess.TimeoutExpired as e:
+        raise CloneFailureError(f"Cloning took longer than {CLONE_TIMEOUT_SECONDS} seconds and was stopped.") from e
     except subprocess.CalledProcessError as e:
         stderr = e.stderr or ""
         # Inspect stderr for user-friendly errors
         if "Could not resolve host" in stderr:
-            raise CloneFailureError("Network failure: Could not resolve github.com. Please check your internet connection.")
+            raise CloneFailureError("Network failure: Could not resolve github.com. Please check your internet connection.") from e
         elif "Remote branch" in stderr and "not found" in stderr:
-            raise CloneFailureError(f"Branch or tag '{target.ref}' does not exist in {target.owner}/{target.repo}.")
+            raise CloneFailureError(f"Branch or tag '{target.ref}' does not exist in {target.owner}/{target.repo}.") from e
         elif any(text in stderr for text in ("Repository not found", "Permission denied", "Authentication failed", "terminal prompts disabled")):
-            raise CloneFailureError("Failed to access repository. It may be private, require authentication, or does not exist.")
+            raise CloneFailureError("Failed to access repository. It may be private, require authentication, or does not exist.") from e
         else:
-            raise CloneFailureError(f"Git clone failed: {stderr.strip()}")
+            raise CloneFailureError(f"Git clone failed: {stderr.strip()}") from e
 
     root = Path(temp_dir)
     if not target.subpath:
@@ -142,7 +141,7 @@ def cleanup_repository(temp_dir: str) -> None:
     path = Path(temp_dir)
     if not path.exists():
         return
-        
+
     def _onerror(func, filepath, exc_info):
         import stat
         try:
@@ -150,5 +149,5 @@ def cleanup_repository(temp_dir: str) -> None:
             func(filepath)
         except Exception:
             pass
-            
+
     shutil.rmtree(temp_dir, onerror=_onerror)

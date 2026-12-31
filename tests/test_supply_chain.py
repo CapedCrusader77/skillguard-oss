@@ -1,11 +1,11 @@
 from pathlib import Path
-import pytest
 
 from skillguard.analyzers.dependency_analyzer import DependencyAnalyzer
 from skillguard.analyzers.dockerfile_analyzer import DockerfileAnalyzer
 from skillguard.analyzers.github_actions_analyzer import GithubActionsAnalyzer
-from skillguard.analyzers.secret_analyzer import SecretAnalyzer
 from skillguard.analyzers.network_destination_analyzer import NetworkDestinationAnalyzer
+from skillguard.analyzers.secret_analyzer import SecretAnalyzer
+
 
 def test_dependency_analyzer(tmp_path: Path):
     # Setup mock requirements.txt
@@ -158,7 +158,7 @@ urllib.request.urlopen("http://api.github.com/users")
     for f in findings:
         assert f.id == "NET201"
         assert f.severity == "LOW"
-    
+
     domains = {f.message.split(": ")[1] for f in findings}
     assert "evil-destination.com" in domains
     assert "api.github.com" in domains

@@ -154,7 +154,7 @@ def test_unknown_packages_and_versions(registry: Registry, tmp_path: Path):
     registry.npm(tmp_path, "real", {"package.json": "{}"})
     with pytest.raises(ScanError, match="There is no npm package 'missing'"):
         scan_package("npm:missing")
-    with pytest.raises(ScanError, match="no version '9.9.9'"):
+    with pytest.raises(ScanError, match=r"no version '9\.9\.9'"):
         scan_package("npm:real@9.9.9")
 
 
@@ -178,6 +178,5 @@ def test_wheel_is_preferred_and_its_metadata_is_read(registry: Registry, tmp_pat
 
 def test_other_addresses_are_explained():
     for target, message in (("https://gitlab.com/a/b", "Only GitHub, npm, and PyPI"), ("npm:bad name", "Not a valid package name")):
-        with pytest.raises(ScanError, match=message):
-            with open_source(target):
-                pass
+        with pytest.raises(ScanError, match=message), open_source(target):
+            pass

@@ -125,12 +125,11 @@ class _Handler(BaseHTTPRequestHandler):
             return False
         parts = urlsplit(self.path)
         offered = parse_qs(parts.query).get("key", [""])[0]
-        if self.command == "GET" and offered:
-            if hmac.compare_digest(offered.encode(), self.server.session_key.encode()):
-                cookie = f"{self.server.cookie_name}={self.server.session_key}; Path=/; HttpOnly; SameSite=Strict"
-                # The redirect drops the key from the address bar and history.
-                self._send(HTTPStatus.SEE_OTHER, b"", "text/plain", {"Location": parts.path or "/", "Set-Cookie": cookie})
-                return False
+        if self.command == "GET" and offered and hmac.compare_digest(offered.encode(), self.server.session_key.encode()):
+            cookie = f"{self.server.cookie_name}={self.server.session_key}; Path=/; HttpOnly; SameSite=Strict"
+            # The redirect drops the key from the address bar and history.
+            self._send(HTTPStatus.SEE_OTHER, b"", "text/plain", {"Location": parts.path or "/", "Set-Cookie": cookie})
+            return False
         if not self._signed_in():
             text = "Open the link that <code>skillguard serve</code> printed in your terminal. It signs this browser in."
             self._html(pages.message_page("Sign in from the terminal", text), HTTPStatus.FORBIDDEN)

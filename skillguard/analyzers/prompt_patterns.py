@@ -12,8 +12,8 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Iterator
 
 from skillguard.analyzers.network_destination_analyzer import is_collection_host
 from skillguard.core.sensitive_paths import is_credential_store

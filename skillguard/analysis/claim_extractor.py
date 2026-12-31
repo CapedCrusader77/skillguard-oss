@@ -4,21 +4,22 @@ import ast
 import json
 import re
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
-from skillguard.core.files import read_text
 from skillguard.analysis.models import (
     AccessMode,
+    ClaimedCategory,
     ClaimEvidence,
     ClaimProfile,
     ClaimState,
-    ClaimedCategory,
     FunctionClaim,
     ManifestClaim,
     ProjectClaims,
     ResourceClaim,
 )
+from skillguard.core.files import read_text
 
 CATEGORY_KEYWORDS = {
     ClaimedCategory.WEATHER: ["weather", "forecast", "meteorology", "temperature", "rain", "snow", "climate"],
@@ -361,9 +362,7 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
 
     @staticmethod
     def _merge_claim(claim: ResourceClaim, modes: list[AccessMode], resources: list[str], evidence: ClaimEvidence, *, ports: list[int] | None = None, protocols: list[str] | None = None) -> None:
-        if claim.state == ClaimState.DENIED:
-            claim.state = ClaimState.CONFLICTING
-        elif claim.evidence and set(claim.modes) and set(modes) and set(claim.modes) != set(modes):
+        if claim.state == ClaimState.DENIED or (claim.evidence and set(claim.modes) and set(modes) and set(claim.modes) != set(modes)):
             claim.state = ClaimState.CONFLICTING
         elif claim.state == ClaimState.NOT_DECLARED:
             claim.state = ClaimState.DECLARED

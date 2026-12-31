@@ -1,8 +1,8 @@
 import ast
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator, List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.analyzers.prompt_patterns import (
@@ -72,8 +72,8 @@ class AgentInstructionAnalyzer(BaseAnalyzer):
     def has_targets(self, repo_path: Path) -> bool:
         return any(True for _ in iter_files(repo_path, lambda p: is_instruction_file(p, repo_path, set()), hidden_dirs=AGENT_DIRS))
 
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
         root = repo_path.parent if repo_path.is_file() else repo_path
 
         def readable(path: Path) -> bool:
@@ -208,7 +208,7 @@ def _described_strings(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
 class _Reporter:
     """Turns text matches into findings, one per rule and line."""
 
-    def __init__(self, file: str, text: str, findings: List[Finding]):
+    def __init__(self, file: str, text: str, findings: list[Finding]):
         self.file = file
         self.text = text
         self.findings = findings

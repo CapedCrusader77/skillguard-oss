@@ -33,7 +33,7 @@ jobs:
       - name: Install test runner
         run: python -m pip install --upgrade pytest
       - name: Install runtime dependencies
-        run: python -m pip install typer rich pydantic gitpython
+        run: python -m pip install typer rich pydantic
       - name: Install SkillGuard without resolving metadata
         run: python -m pip install --no-deps -e .
       - name: Run full pytest suite
@@ -83,7 +83,7 @@ jobs:
             --symlink usr/bin /bin --symlink usr/lib /lib \
             --symlink usr/lib64 /lib64 --uid 65534 --gid 65534 /usr/bin/true
       - name: Install SkillGuard dependencies
-        run: python -m pip install typer rich pydantic gitpython build wheel mcp
+        run: python -m pip install typer rich pydantic build wheel mcp
       - name: Install SkillGuard without resolving metadata
         run: python -m pip install --no-deps -e .
       - name: Run bounded real-repository smoke benchmark
@@ -111,7 +111,7 @@ jobs:
             --symlink usr/bin /bin --symlink usr/lib /lib \
             --symlink usr/lib64 /lib64 --uid 65534 --gid 65534 /usr/bin/true
       - name: Install SkillGuard dependencies
-        run: python -m pip install typer rich pydantic gitpython build wheel mcp
+        run: python -m pip install typer rich pydantic build wheel mcp
       - name: Install SkillGuard without resolving metadata
         run: python -m pip install --no-deps -e .
       - name: Run full 20-repository benchmark

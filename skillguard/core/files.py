@@ -8,8 +8,8 @@ never stall a scan, and results come back in a stable order.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
 
 from skillguard.core.repository_discovery import visible_directories
 

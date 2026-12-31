@@ -1,8 +1,8 @@
 from pathlib import Path
-from typing import List
+
 from skillguard.models.finding import Finding
 
-analyzer_registry: List["BaseAnalyzer"] = []
+analyzer_registry: list["BaseAnalyzer"] = []
 
 class BaseAnalyzer:
     """
@@ -13,7 +13,7 @@ class BaseAnalyzer:
     # Set to True for checks that belong in every scan, not only in --full.
     always_run: bool = False
 
-    def analyze(self, repo_path: Path) -> List[Finding]:
+    def analyze(self, repo_path: Path) -> list[Finding]:
         """
         Analyze a repository or directory and return a list of security findings.
         """

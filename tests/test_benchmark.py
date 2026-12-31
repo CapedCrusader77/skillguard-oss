@@ -1,10 +1,11 @@
-import pytest
 from pathlib import Path
+
 from typer.testing import CliRunner
+
 from skillguard.app import app
-from skillguard.models.report import RepositoryReport, PermissionLevel, PermissionFootprint
-from skillguard.models.risk import RiskLevel
 from skillguard.core.trust_score import TrustScoreReport
+from skillguard.models.report import PermissionFootprint, PermissionLevel, RepositoryReport
+from skillguard.models.risk import RiskLevel
 from skillguard.reports.benchmark_report import write_benchmark_report
 
 runner = CliRunner()

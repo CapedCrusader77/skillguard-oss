@@ -1,7 +1,6 @@
 import ast
 import warnings
 from pathlib import Path
-from typing import List
 
 from skillguard.core.files import relative_path
 from skillguard.models.finding import Finding, make_finding
@@ -26,7 +25,7 @@ class BaseDetector(ast.NodeVisitor):
         self.file_path = file_path
         self.project_root = project_root
         self.relative_path = relative_path(file_path, project_root).replace("\\", "/")
-        self.findings: List[Finding] = []
+        self.findings: list[Finding] = []
         self.imports = {}
         self.aliases: dict[str, str] = {}
 
@@ -118,7 +117,7 @@ def parse_source(source: str, filename: str = "<unknown>") -> ast.Module:
         return ast.parse(source, filename=filename)
 
 
-def scan_file(file_path: Path, project_root: Path) -> List[Finding]:
+def scan_file(file_path: Path, project_root: Path) -> list[Finding]:
     """
     Parse a python file into an AST and run all detectors on it.
 
@@ -145,7 +144,7 @@ def scan_file(file_path: Path, project_root: Path) -> List[Finding]:
     except (ValueError, RecursionError, MemoryError) as e:
         return [make_finding("COV001", shown_path, 1, f"Python file could not be parsed: {type(e).__name__}")]
 
-    findings: List[Finding] = []
+    findings: list[Finding] = []
     for detector_type in (CommandDetector, CodeExecutionDetector, FileDetector, NetworkDetector, SecretDetector):
         detector = detector_type(file_path, project_root)
         try:

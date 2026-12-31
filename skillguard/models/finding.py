@@ -1,5 +1,4 @@
 import hashlib
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -12,9 +11,9 @@ class Finding(BaseModel):
     file: str = Field(..., description="Relative path of the scanned file")
     line: int = Field(..., description="Line number of detection (1-indexed)")
     message: str = Field(..., description="Human-readable description of the risk")
-    snippet: Optional[str] = Field(None, description="Source line of the detection, with credentials masked")
+    snippet: str | None = Field(None, description="Source line of the detection, with credentials masked")
     occurrences: int = Field(1, description="Number of detections merged into this entry")
-    fingerprint: Optional[str] = Field(None, description="Stable identity that survives unrelated line shifts")
+    fingerprint: str | None = Field(None, description="Stable identity that survives unrelated line shifts")
 
     def compute_fingerprint(self, ordinal: int = 0, *, scope: str = "", code: str | None = None) -> str:
         """Identity based on rule, file, and code, not on the line number.

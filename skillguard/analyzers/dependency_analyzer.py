@@ -2,7 +2,6 @@ import json
 import re
 import tomllib
 from pathlib import Path
-from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.analyzers.popular_packages import KNOWN_TYPOSQUATS_NPM, KNOWN_TYPOSQUATS_PYPI, NPM, PYPI
@@ -55,7 +54,7 @@ def is_one_edit_apart(first: str, second: str) -> bool:
         return False
     if len(first) > len(second):
         first, second = second, first
-    index = next((i for i, (a, b) in enumerate(zip(first, second)) if a != b), len(first))
+    index = next((i for i, (a, b) in enumerate(zip(first, second, strict=False)) if a != b), len(first))
     if len(first) == len(second):
         return first[index + 1:] == second[index + 1:] or (
             first[index:index + 2] == second[index:index + 2][::-1] and first[index + 2:] == second[index + 2:]
@@ -85,8 +84,8 @@ class DependencyAnalyzer(BaseAnalyzer):
     Scans dependency manifests for look-alike names, duplicates, unpinned or
     remote dependencies, powerful packages, and install-time scripts.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
 
         def wanted(path: Path) -> bool:
             if path.name == "METADATA" and path.parent.name.endswith(".dist-info"):
@@ -114,7 +113,7 @@ class DependencyAnalyzer(BaseAnalyzer):
     # ----------------------------------------------------------------- shared
 
     @staticmethod
-    def _check_name(name: str, popular: frozenset[str], rel_path: str, line: int, findings: List[Finding]) -> None:
+    def _check_name(name: str, popular: frozenset[str], rel_path: str, line: int, findings: list[Finding]) -> None:
         normalized = normalize_name(name)
         if normalized in (KNOWN_TYPOSQUATS_NPM if popular is NPM else KNOWN_TYPOSQUATS_PYPI):
             findings.append(make_finding("DEP001", rel_path, line, f"Potential typosquat package detected: '{name}'"))
@@ -129,7 +128,7 @@ class DependencyAnalyzer(BaseAnalyzer):
             findings.append(make_finding("DEP003", rel_path, line, f"Dependency with excessive permissions detected: '{name}'"))
 
     @staticmethod
-    def _report_unpinned(unpinned: list[tuple[str, int]], rel_path: str, findings: List[Finding]) -> None:
+    def _report_unpinned(unpinned: list[tuple[str, int]], rel_path: str, findings: list[Finding]) -> None:
         if not unpinned:
             return
         names = ", ".join(name for name, _ in unpinned[:5]) + (f" and {len(unpinned) - 5} more" if len(unpinned) > 5 else "")
@@ -137,7 +136,7 @@ class DependencyAnalyzer(BaseAnalyzer):
 
     # ----------------------------------------------------------------- Python
 
-    def _analyze_requirements(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _analyze_requirements(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         seen: dict[str, int] = {}
         unpinned: list[tuple[str, int]] = []
         for number, raw in enumerate(content.splitlines(), 1):
@@ -155,7 +154,7 @@ class DependencyAnalyzer(BaseAnalyzer):
                     seen[name] = number
         self._report_unpinned(unpinned, rel_path, findings)
 
-    def _check_requirement(self, line: str, rel_path: str, number: int, unpinned: list[tuple[str, int]], findings: List[Finding]) -> bool:
+    def _check_requirement(self, line: str, rel_path: str, number: int, unpinned: list[tuple[str, int]], findings: list[Finding]) -> bool:
         """Check one PEP 508 requirement; returns False when it names no package."""
         if _REMOTE_SPEC.match(line):
             self._check_remote(line, rel_path, number, findings)
@@ -172,19 +171,19 @@ class DependencyAnalyzer(BaseAnalyzer):
         return True
 
     @staticmethod
-    def _check_remote(spec: str, rel_path: str, number: int, findings: List[Finding], name: str | None = None) -> None:
+    def _check_remote(spec: str, rel_path: str, number: int, findings: list[Finding], name: str | None = None) -> None:
         if _FULL_SHA.search(spec):
             return
         shown = re.sub(r"//[^/@\s]+@", "//", spec.split()[0])[:120]
         findings.append(make_finding("DEP007", rel_path, number, f"Dependency{f' {name!r}' if name else ''} installed from a mutable source: {shown}"))
 
-    def _analyze_wheel_metadata(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _analyze_wheel_metadata(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         headers = content.partition("\n\n")[0]
         for number, line in enumerate(headers.splitlines(), 1):
             if line.startswith("Requires-Dist:"):
                 self._check_requirement(line.partition(":")[2].strip(), rel_path, number, [], findings)
 
-    def _analyze_pyproject(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _analyze_pyproject(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         try:
             data = tomllib.loads(content)
         except (tomllib.TOMLDecodeError, ValueError):
@@ -210,7 +209,7 @@ class DependencyAnalyzer(BaseAnalyzer):
 
     # -------------------------------------------------------------------- npm
 
-    def _analyze_package_json(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _analyze_package_json(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         try:
             data = json.loads(content)
         except ValueError:
@@ -248,7 +247,7 @@ class DependencyAnalyzer(BaseAnalyzer):
                 self._check_script(hook, command, rel_path, _line_of(content, f'"{hook}"'), findings)
 
     @staticmethod
-    def _check_script(hook: str, command: str, rel_path: str, line: int, findings: List[Finding]) -> None:
+    def _check_script(hook: str, command: str, rel_path: str, line: int, findings: list[Finding]) -> None:
         hostile = (
             RE_DOWNLOAD_TO_SHELL.search(command) or RE_DECODE_TO_SHELL.search(command) or RE_REVERSE_SHELL.search(command)
             or (_INLINE_CODE.search(command) and _REMOTE_OR_HIDDEN.search(command))
@@ -259,7 +258,7 @@ class DependencyAnalyzer(BaseAnalyzer):
         elif hook in _LIFECYCLE_SCRIPTS and not _ROUTINE_SCRIPT.match(command):
             findings.append(make_finding("DEP005", rel_path, line, f"The '{hook}' script runs at install time: {shown}"))
 
-    def _analyze_lockfile(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _analyze_lockfile(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         names = set(re.findall(r"node_modules/((?:@[\w.-]+/)?[\w.-]+)\"", content))
         names |= set(re.findall(r"^name = \"([\w.-]+)\"", content, re.M))
         names |= set(re.findall(r"^[\"' ]*/?((?:@[\w.-]+/)?[\w.-]+)@", content, re.M))

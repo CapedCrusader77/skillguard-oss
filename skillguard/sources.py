@@ -6,10 +6,10 @@ Accepts a folder, a file, an archive, a GitHub URL, or a published package.
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator
 
 from skillguard.core.archives import ArchiveError, extract, is_archive
 from skillguard.core.github_scanner import (

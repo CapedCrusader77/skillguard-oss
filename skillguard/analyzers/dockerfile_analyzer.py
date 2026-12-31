@@ -1,6 +1,5 @@
 import re
 from pathlib import Path
-from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.core.files import iter_files, read_text, relative_path
@@ -24,15 +23,15 @@ class DockerfileAnalyzer(BaseAnalyzer):
     """
     Scans Dockerfiles for dangerous patterns, root execution, and remote scripts executions.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
         for file_path in iter_files(repo_path, _is_dockerfile):
             content = read_text(file_path)
             if content is not None:
                 self._scan_dockerfile(content, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_dockerfile(self, content: str, rel_path: str, findings: List[Finding]) -> None:
+    def _scan_dockerfile(self, content: str, rel_path: str, findings: list[Finding]) -> None:
         # Only the last stage decides which user the shipped container runs as.
         user, user_line, stage_line = None, 0, 1
         stages: set[str] = set()
@@ -70,7 +69,7 @@ class DockerfileAnalyzer(BaseAnalyzer):
             findings.append(make_finding("DKR001", rel_path, user_line, "Container configured to run as root user"))
 
     @staticmethod
-    def _check_base_image(image: str, rel_path: str, number: int, findings: List[Finding]) -> None:
+    def _check_base_image(image: str, rel_path: str, number: int, findings: list[Finding]) -> None:
         if image.lower() == "scratch" or "@sha256:" in image or "$" in image:
             return
         name = image.rpartition("/")[2]

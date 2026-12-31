@@ -1,14 +1,14 @@
 import ast
 from pathlib import Path
-import pytest
 
 from skillguard.models.finding import Finding
 from skillguard.scanners.command_detector import CommandDetector
 from skillguard.scanners.file_detector import FileDetector
+from skillguard.scanners.javascript_scanner import JavaScriptScanner
 from skillguard.scanners.network_detector import NetworkDetector
 from skillguard.scanners.secret_detector import SecretDetector
-from skillguard.scanners.javascript_scanner import JavaScriptScanner
 from skillguard.scanners.typescript_scanner import TypeScriptScanner
+
 
 # Helper to run a detector on source code
 def run_detector(detector_cls, source_code: str) -> list[Finding]:
@@ -16,7 +16,7 @@ def run_detector(detector_cls, source_code: str) -> list[Finding]:
     # Use dummy paths for testing
     file_path = Path("test_file.py")
     project_root = Path(".")
-    
+
     detector = detector_cls(file_path, project_root)
     detector.visit(tree)
     return detector.findings
@@ -30,23 +30,23 @@ subprocess.run("echo hello", shell=True)
 os.system("whoami")
     """
     findings = run_detector(CommandDetector, code)
-    
+
     # We expect:
     # 1. subprocess.Popen (CMD001)
     # 2. subprocess.run (CMD002)
     # 3. shell=True (CMD005)
     # 4. os.system (CMD004)
     assert len(findings) == 4
-    
+
     ids = {f.id for f in findings}
     assert "CMD001" in ids
     assert "CMD002" in ids
     assert "CMD005" in ids
     assert "CMD004" in ids
-    
+
     # Check that subprocess.run and shell=True are on the same line (line 5)
-    run_finding = [f for f in findings if f.id == "CMD002"][0]
-    shell_finding = [f for f in findings if f.id == "CMD005"][0]
+    run_finding = next(f for f in findings if f.id == "CMD002")
+    shell_finding = next(f for f in findings if f.id == "CMD005")
     assert run_finding.line == 5
     assert shell_finding.line == 5
 
@@ -63,7 +63,7 @@ os.walk(".")
 glob.glob("*.py")
     """
     findings = run_detector(FileDetector, code)
-    
+
     assert len(findings) == 4
     ids = {f.id for f in findings}
     assert "FIL001" in ids  # open()
@@ -85,7 +85,7 @@ urllib.request.urlopen("https://python.org")
 s = socket.socket()
     """
     findings = run_detector(NetworkDetector, code)
-    
+
     assert len(findings) == 5
     ids = {f.id for f in findings}
     assert "NET002" in ids  # requests.get
@@ -105,17 +105,17 @@ key3 = os.environ["SECRET"]
 key4 = environ["OTHER_SECRET"]
     """
     findings = run_detector(SecretDetector, code)
-    
+
     # We expect:
     # 1. os.getenv on line 5
     # 2. os.environ on line 6
     # 3. os.environ on line 7
     # 4. os.environ on line 8 (due to from os import environ alias)
     assert len(findings) == 4
-    
+
     getenv_findings = [f for f in findings if f.id == "SEC001"]
     environ_findings = [f for f in findings if f.id == "SEC002"]
-    
+
     assert len(getenv_findings) == 1
     assert len(environ_findings) == 3
 
@@ -131,10 +131,10 @@ const key = process.env.API_KEY;
     """
     file_path = tmp_path / "test.js"
     file_path.write_text(js_code, encoding="utf-8")
-    
+
     scanner = JavaScriptScanner(file_path, tmp_path)
     findings = scanner.scan()
-    
+
     # We expect:
     # 1. child_process.exec (CMD101)
     # 2. fs.readFile (FIL101)
@@ -151,9 +151,9 @@ def test_typescript_scanner(tmp_path: Path):
     ts_code = "axios.get('/api');"
     file_path = tmp_path / "test.ts"
     file_path.write_text(ts_code, encoding="utf-8")
-    
+
     scanner = TypeScriptScanner(file_path, tmp_path)
     findings = scanner.scan()
-    
+
     assert len(findings) == 1
     assert findings[0].id == "NET102"  # axios

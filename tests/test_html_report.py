@@ -28,7 +28,7 @@ class Inventory(HTMLParser):
         self.unbalanced: list[str] = []
         self.feed(html)
 
-    VOID = {"meta", "input", "br", "img", "use", "path", "circle", "link", "hr"}
+    VOID = frozenset({"meta", "input", "br", "img", "use", "path", "circle", "link", "hr"})
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs)))

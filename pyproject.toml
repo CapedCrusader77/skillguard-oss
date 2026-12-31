@@ -28,7 +28,6 @@ dependencies = [
     "typer>=0.12.0",
     "rich>=13.7.0",
     "pydantic>=2.7.0",
-    "gitpython>=3.1.43",
 ]
 
 [project.urls]
@@ -47,3 +46,24 @@ include = ["skillguard*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 160
+# The samples are unsafe on purpose.
+extend-exclude = ["demo"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM", "RUF"]
+ignore = [
+    "E501",    # Long lines are left to judgement.
+    "RUF001",  # Look-alike characters appear on purpose in detection rules and tests.
+    "RUF002",
+    "RUF003",
+    "SIM105",
+    "SIM905",
+    "UP042",   # str-based enums are part of the report format.
+]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument"]

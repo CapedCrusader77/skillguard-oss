@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
 from skillguard.core.credentials import (
@@ -45,8 +44,8 @@ class SecretAnalyzer(BaseAnalyzer):
     Scans source files, config files, and environment files for hardcoded secrets,
     API keys, and password credentials.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
 
         def wanted(path: Path) -> bool:
             return path.name not in _LOCKFILES and not path.name.endswith((".d.ts", ".d.mts", ".d.cts")) and (
@@ -59,7 +58,7 @@ class SecretAnalyzer(BaseAnalyzer):
                 self._scan_content(content, file_path, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_content(self, content: str, file_path: Path, rel_path: str, findings: List[Finding]) -> None:
+    def _scan_content(self, content: str, file_path: Path, rel_path: str, findings: list[Finding]) -> None:
         is_env = file_path.name.startswith(".env") or file_path.suffix.lower() in {".env", ".properties", ".ini"}
         examples = _is_example_context(rel_path)
         for match in PRIVATE_KEY_PATTERN.finditer(content):

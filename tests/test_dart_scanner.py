@@ -8,12 +8,12 @@ Covers:
 """
 import json
 from pathlib import Path
-import pytest
+
 from typer.testing import CliRunner
 
-from skillguard.scanners.dart_scanner import DartScanner
-from skillguard.core.repository_discovery import discover_files, SUPPORTED_EXTENSIONS
 from skillguard.app import app
+from skillguard.core.repository_discovery import SUPPORTED_EXTENSIONS, discover_files
+from skillguard.scanners.dart_scanner import DartScanner
 
 runner = CliRunner()
 
@@ -147,7 +147,7 @@ def test_dart_files_discovered(tmp_path):
     dart_file = tmp_path / "main.dart"
     dart_file.write_text("void main() {}", encoding="utf-8")
 
-    files, git_repos, flutter_roots = discover_files(tmp_path)
+    files, _, _ = discover_files(tmp_path)
     assert dart_file in files
 
 

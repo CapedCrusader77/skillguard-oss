@@ -1,6 +1,8 @@
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any
+
 from pydantic import BaseModel, Field
+
 
 class ClaimedCategory(str, Enum):
     WEATHER = "Weather"
@@ -22,9 +24,9 @@ class ClaimedCategory(str, Enum):
 
 class ProjectClaims(BaseModel):
     claimed_purpose: str = Field(..., description="The main description or purpose of the project")
-    categories: List[ClaimedCategory] = Field(default_factory=list, description="Extracted category classifications")
-    documented_variables: List[str] = Field(default_factory=list, description="Environment variable names found in the documentation")
-    declares_commands: Optional[bool] = Field(None, description="Whether the documentation says that the project runs programs; None when unknown")
+    categories: list[ClaimedCategory] = Field(default_factory=list, description="Extracted category classifications")
+    documented_variables: list[str] = Field(default_factory=list, description="Environment variable names found in the documentation")
+    declares_commands: bool | None = Field(None, description="Whether the documentation says that the project runs programs; None when unknown")
 
 class BehaviorProfile(BaseModel):
     filesystem_access: bool = Field(False, description="Project reads/writes to local files or walks directory structures")
@@ -35,7 +37,7 @@ class BehaviorProfile(BaseModel):
     credential_access: bool = Field(False, description="Project fetches API tokens, process.env variables, or displays API credentials")
     command_execution: bool = Field(False, description="Project executes shell or system commands")
     environment_access: bool = Field(False, description="Project accesses environment variables or credentials")
-    credential_variables: List[str] = Field(default_factory=list, description="Names of the secret environment variables that are read")
+    credential_variables: list[str] = Field(default_factory=list, description="Names of the secret environment variables that are read")
     only_reads_variables: bool = Field(False, description="Credential access consists solely of the variables listed above")
 
 
@@ -66,7 +68,7 @@ class ClaimEvidence(BaseModel):
 
     source_type: str = Field(..., description="docstring, README, manifest, function_name, or import")
     source_path: str
-    line: Optional[int] = None
+    line: int | None = None
     excerpt: str = ""
     confidence: str = "medium"
 
@@ -80,28 +82,28 @@ class ResourceClaim(BaseModel):
     """
 
     state: ClaimState = ClaimState.NOT_DECLARED
-    modes: List[AccessMode] = Field(default_factory=list)
-    resources: List[str] = Field(default_factory=list)
-    ports: List[int] = Field(default_factory=list)
-    protocols: List[str] = Field(default_factory=list)
-    evidence: List[ClaimEvidence] = Field(default_factory=list)
+    modes: list[AccessMode] = Field(default_factory=list)
+    resources: list[str] = Field(default_factory=list)
+    ports: list[int] = Field(default_factory=list)
+    protocols: list[str] = Field(default_factory=list)
+    evidence: list[ClaimEvidence] = Field(default_factory=list)
 
 
 class FunctionClaim(BaseModel):
     name: str
-    qualified_name: Optional[str] = None
-    docstring: Optional[str] = None
+    qualified_name: str | None = None
+    docstring: str | None = None
     source_path: str
     line: int
-    evidence: List[ClaimEvidence] = Field(default_factory=list)
+    evidence: list[ClaimEvidence] = Field(default_factory=list)
 
 
 class ManifestClaim(BaseModel):
     path: str
     format: str
     fields: dict[str, Any] = Field(default_factory=dict)
-    declared_permissions: List[str] = Field(default_factory=list)
-    evidence: List[ClaimEvidence] = Field(default_factory=list)
+    declared_permissions: list[str] = Field(default_factory=list)
+    evidence: list[ClaimEvidence] = Field(default_factory=list)
 
 
 class ClaimProfile(BaseModel):
@@ -110,24 +112,24 @@ class ClaimProfile(BaseModel):
     schema_version: str = "1.0"
     target: str
     claimed_purpose: str = "AI Agent Tool / Plugin"
-    categories: List[ClaimedCategory] = Field(default_factory=list)
-    functions: List[FunctionClaim] = Field(default_factory=list)
-    manifests: List[ManifestClaim] = Field(default_factory=list)
-    imports: List[str] = Field(default_factory=list)
+    categories: list[ClaimedCategory] = Field(default_factory=list)
+    functions: list[FunctionClaim] = Field(default_factory=list)
+    manifests: list[ManifestClaim] = Field(default_factory=list)
+    imports: list[str] = Field(default_factory=list)
     filesystem: ResourceClaim = Field(default_factory=ResourceClaim)
     network: ResourceClaim = Field(default_factory=ResourceClaim)
     subprocess: ResourceClaim = Field(default_factory=ResourceClaim)
     system_resources: ResourceClaim = Field(default_factory=ResourceClaim)
-    evidence: List[ClaimEvidence] = Field(default_factory=list)
-    extraction_warnings: List[str] = Field(default_factory=list)
+    evidence: list[ClaimEvidence] = Field(default_factory=list)
+    extraction_warnings: list[str] = Field(default_factory=list)
 
 class EvaluationReport(BaseModel):
     claimed_purpose: str
-    claimed_categories: List[ClaimedCategory]
+    claimed_categories: list[ClaimedCategory]
     observed_behavior: BehaviorProfile
-    mismatches: List[str] = Field(default_factory=list, description="Warnings or mismatch findings messages")
+    mismatches: list[str] = Field(default_factory=list, description="Warnings or mismatch findings messages")
     trust_score: int = Field(..., ge=0, le=100)
     verdict: str
-    ai_assessment: Optional[List[str]] = Field(None, description="AI-generated assessment comments")
-    ai_trust_impact: Optional[int] = Field(None, description="AI-generated trust impact score deduction")
-    ai_verdict: Optional[str] = Field(None, description="AI-generated verdict")
+    ai_assessment: list[str] | None = Field(None, description="AI-generated assessment comments")
+    ai_trust_impact: int | None = Field(None, description="AI-generated trust impact score deduction")
+    ai_verdict: str | None = Field(None, description="AI-generated verdict")
