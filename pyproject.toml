@@ -31,7 +31,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.12"]
+claude = ["anthropic>=2"]
+dev = ["pytest>=8", "ruff>=0.12", "skillguard-oss[claude]"]
 
 [project.urls]
 Homepage = "https://github.com/CapedCrusader77/skillguard-oss"
