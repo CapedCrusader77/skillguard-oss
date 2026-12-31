@@ -5,7 +5,7 @@ import json
 import re
 import tomllib
 from pathlib import Path
-from typing import Any, Iterable, List, Set
+from typing import Any, Iterable
 
 from skillguard.core.files import read_text
 from skillguard.analysis.models import (

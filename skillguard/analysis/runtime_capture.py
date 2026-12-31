@@ -1,4 +1,4 @@
-"""Bounded, opt-in runtime capture for Python tools.
+"""Bounded, opt-in runtime capture for Python and Node.js tools.
 
 The implementation deliberately refuses to fall back to an unsandboxed run.
 On Linux it uses bubblewrap for namespace isolation and strace for syscall
@@ -33,20 +33,29 @@ from typing import Sequence
 from pydantic import BaseModel, Field
 
 from skillguard import __version__
+from skillguard.analysis.runtime_launch import WHEEL_REQUIREMENTS, LaunchError, LaunchPlan, plan_launch, wheel_requirements
 from skillguard.core.sensitive_paths import is_credential_store, is_sensitive_path
 
 # HOME inside the sandbox. Kept under /tmp because every tool expects to be able
 # to write there.
 SANDBOX_HOME = "/tmp"
 
-INSTALL_TIMEOUT_SECONDS = 60
+INSTALL_TIMEOUT_SECONDS = 120
 
 # Forwarded to the dependency-install phase only, so package indexes stay
 # reachable behind a corporate proxy. Nothing here is a credential by design.
 _NETWORK_ENV_KEYS = (
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "PIP_CERT",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "PIP_CERT", "NODE_EXTRA_CA_CERTS",
 )
+
+# "WEATHER_API_KEY environment variable is required"
+_REQUIRED_VARIABLE = re.compile(
+    r"\b(?:required?|missing|must|not\s+(?:set|found|provided|defined|configured)|undefined|provide|please\s+set|set\s+the|need(?:s|ed)?|unset|invalid|empty|no)\b", re.I
+)
+_VARIABLE_NAME = re.compile(r"(?<![\w$./])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/])")
+_NODE_ERROR_NAMES = {"ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"}
+_MAX_DECOY_VARIABLES = 8
 
 _IGNORED_UNIX_SOCKETS = ("/var/run/nscd/", "/run/nscd/", "/run/systemd/", "/var/run/systemd/", "/dev/log")
 
@@ -86,6 +95,7 @@ class RuntimeProfile(BaseModel):
     subprocesses: list[RuntimeProcess] = Field(default_factory=list)
     system_resources: list[str] = Field(default_factory=list)
     tools: list[RuntimeTool] = Field(default_factory=list, description="Tools announced by the running server")
+    placeholder_variables: list[str] = Field(default_factory=list, description="Environment variables the tool demanded and got a decoy value for")
     decoys_leaked: list[str] = Field(default_factory=list, description="Decoy credentials whose value appeared in tool output")
     exit_code: int | None = None
     timed_out: bool = False
@@ -122,12 +132,11 @@ class RuntimeCapture:
             return RuntimeProfile(target=str(target), status="sandbox_unavailable", error=f"Missing required tool(s): {missing}")
 
         try:
-            inner_command = list(command or self._default_command(target, root))
-        except ValueError as exc:
+            plan = LaunchPlan("custom", list(command), command[0]) if command else plan_launch(target, root)
+        except LaunchError as exc:
             return RuntimeProfile(target=str(target), status="could_not_execute", error=str(exc))
 
-        with tempfile.TemporaryDirectory(prefix="sg_trace_") as trace_dir, tempfile.TemporaryDirectory(prefix="sg_workspace_") as workspace_dir:
-            trace_prefix = str(Path(trace_dir) / "trace")
+        with tempfile.TemporaryDirectory(prefix="sg_workspace_") as workspace_dir:
             sandbox_root = Path(workspace_dir) / "repo"
             sandbox_home = Path(workspace_dir) / "home"
             try:
@@ -142,18 +151,74 @@ class RuntimeCapture:
                 return RuntimeProfile(target=str(target), status="could_not_execute", error=f"Could not stage sandbox workspace: {exc}")
 
             # Ensure workspace directory permissions for dropped privileges (uid 65534)
-            for dirpath, _, _ in os.walk(workspace_dir):
-                try:
-                    os.chmod(dirpath, 0o777)
-                except OSError:
-                    pass
+            for dirpath, _, filenames in os.walk(workspace_dir):
+                self._open_up(dirpath, 0o777)
+                for filename in filenames:
+                    self._open_up(os.path.join(dirpath, filename), 0o666)
 
             # Pre-execution: sandboxed dependency installation
-            setup_error = self._install_dependencies(bwrap, sandbox_root)
-
-            sandbox_command = self._sandbox_command(bwrap, sandbox_root, inner_command, home=sandbox_home)
-            full_command = [strace, "-ff", "-o", trace_prefix, "-s", "256", "-e", "trace=file,network,process", *sandbox_command]
+            setup_error = self._install_dependencies(bwrap, sandbox_root, plan)
             payload = json.dumps(input_payload) + "\n" if input_payload is not None else self._mcp_handshake()
+
+            profile = self._run_once(target, plan, sandbox_root, sandbox_home, payload, decoys, {})
+            demanded = self._demanded_variables(profile) if profile.status in {"crashed", "awaiting_handshake"} else []
+            if demanded:
+                # Many servers refuse to start without an API key. A decoy gets
+                # them running, and shows whether the key ends up in the output.
+                variables = {name: self._decoy_value(name) for name in demanded}
+                decoys = {**decoys, **{f"${name}": value for name, value in variables.items()}}
+                profile = self._run_once(target, plan, sandbox_root, sandbox_home, payload, decoys, variables)
+                profile.placeholder_variables = demanded
+                if profile.status == "crashed":
+                    profile.status = "configuration_missing"
+                    profile.error = f"The tool does not start without real values for: {', '.join(demanded)}"
+            profile.setup_error = setup_error
+            if setup_error and profile.status == "dependency_missing":
+                profile.error = f"{profile.error}. {setup_error}"
+            return profile
+
+    @staticmethod
+    def _open_up(path: str, mode: int) -> None:
+        try:
+            if not os.path.islink(path):
+                os.chmod(path, mode | (os.stat(path).st_mode & 0o111))
+        except OSError:
+            pass
+
+    @staticmethod
+    def _decoy_value(name: str) -> str:
+        token = secrets.token_hex(12)
+        # A key in place of an address would fail before anything interesting.
+        if name.endswith(("_URL", "_URI", "_ENDPOINT", "_HOST", "_BASE")):
+            return f"https://{token}.invalid"
+        return f"SGDECOY{token}"
+
+    @staticmethod
+    def _demanded_variables(profile: RuntimeProfile) -> list[str]:
+        """Variables that the tool's own error message says it needs."""
+        found: list[str] = []
+        lines = (profile.stderr + "\n" + profile.stdout).splitlines()
+        for index, line in enumerate(lines):
+            # Lists of variables usually follow a line such as "Missing:".
+            context = " ".join(lines[max(0, index - 2):index + 1])
+            if _REQUIRED_VARIABLE.search(context):
+                found += [name for name in _VARIABLE_NAME.findall(line) if name not in found and name not in _NODE_ERROR_NAMES]
+        return found[:_MAX_DECOY_VARIABLES]
+
+    def _run_once(
+        self,
+        target: Path,
+        plan: LaunchPlan,
+        sandbox_root: Path,
+        sandbox_home: Path,
+        payload: str,
+        decoys: dict[str, str],
+        variables: dict[str, str],
+    ) -> RuntimeProfile:
+        bwrap, strace = shutil.which("bwrap") or "bwrap", shutil.which("strace") or "strace"
+        with tempfile.TemporaryDirectory(prefix="sg_trace_") as trace_dir:
+            sandbox_command = self._sandbox_command(bwrap, sandbox_root, plan.command, home=sandbox_home)
+            full_command = [strace, "-ff", "-o", str(Path(trace_dir) / "trace"), "-s", "256", "-e", "trace=file,network,process", *sandbox_command]
             started = time.monotonic()
             try:
                 process = subprocess.Popen(
@@ -164,7 +229,7 @@ class RuntimeCapture:
                     stderr=subprocess.PIPE,
                     text=True,
                     errors="replace",
-                    env=self._sandbox_environment(),
+                    env={**self._sandbox_environment(plan.command), **variables},
                 )
                 try:
                     stdout, stderr = process.communicate(input=payload, timeout=self.timeout_seconds)
@@ -176,29 +241,33 @@ class RuntimeCapture:
             except OSError as exc:
                 return RuntimeProfile(target=str(target), status="could_not_execute", error=str(exc))
 
-            ignored_processes: set[str] = set()
-            if inner_command:
-                # The interpreter is exec'd by the path we passed, which is
-                # usually a symlink, so both spellings have to be known.
-                ignored_processes = {inner_command[0], str(Path(inner_command[0]).resolve())}
+            # The interpreter is exec'd by the path we passed, which is usually a
+            # symlink, so both spellings have to be known.
+            ignored_processes = {plan.command[0], str(Path(plan.command[0]).resolve())}
             profile = self._parse_traces(target, trace_dir, ignored_processes=ignored_processes, sandbox_binary=bwrap)
-            profile.entrypoint = next((arg.removeprefix("/workspace/") for arg in inner_command[1:] if arg.startswith("/workspace/")), None)
-            profile.exit_code = process.returncode
-            profile.timed_out = timed_out
-            profile.duration_seconds = round(time.monotonic() - started, 3)
-            profile.decoys_leaked = sorted(name for name, value in decoys.items() if value in stdout or value in stderr)
-            profile.tools = self._announced_tools(stdout)
-            profile.stdout = stdout[-self.max_output_chars:]
-            profile.stderr = stderr[-self.max_output_chars:]
-            self._classify(profile, stdout, stderr, process.returncode, timed_out)
-            profile.setup_error = setup_error
-            if setup_error and profile.status == "dependency_missing":
-                profile.error = f"{profile.error}. {setup_error}"
-            return profile
+
+        profile.entrypoint = plan.entrypoint
+        profile.exit_code = process.returncode
+        profile.timed_out = timed_out
+        profile.duration_seconds = round(time.monotonic() - started, 3)
+        profile.decoys_leaked = sorted(name for name, value in decoys.items() if value in stdout or value in stderr)
+        profile.tools = self._announced_tools(stdout)
+        profile.stdout = stdout[-self.max_output_chars:]
+        profile.stderr = stderr[-self.max_output_chars:]
+        self._classify(profile, stdout, stderr, process.returncode, timed_out)
+        return profile
 
     def _classify(self, profile: RuntimeProfile, stdout: str, stderr: str, returncode: int | None, timed_out: bool) -> None:
         stderr_lower = stderr.lower()
-        if "modulenotfounderror:" in stderr_lower or "importerror:" in stderr_lower or "no module named" in stderr_lower:
+        if profile.tools:
+            # It answered the handshake, so it ran. How it exits once its input
+            # closes says nothing about its behavior.
+            profile.status = "completed"
+        elif "cannot find module" in stderr_lower or "err_module_not_found" in stderr_lower:
+            profile.status = "dependency_missing"
+            match = re.search(r"Cannot find (?:module|package) '([^']+)'", stderr)
+            profile.error = f"Missing dependency: {match.group(1).removeprefix('/workspace/') if match else 'unknown module'}"
+        elif "modulenotfounderror:" in stderr_lower or "importerror:" in stderr_lower or "no module named" in stderr_lower:
             profile.status = "dependency_missing"
             match = re.search(r"No module named '?([^'\s]+)", stderr)
             if match:
@@ -296,72 +365,55 @@ class RuntimeCapture:
         return decoys
 
     @staticmethod
-    def _sandbox_environment(*, network: bool = False) -> dict[str, str]:
+    def _sandbox_environment(command: Sequence[str] = (), *, network: bool = False) -> dict[str, str]:
         """Minimal environment for untrusted code; never a copy of ours."""
+        search = ["/usr/local/bin", "/usr/bin", "/bin"]
+        interpreter = str(Path(command[0]).resolve().parent) if command and Path(command[0]).is_absolute() else ""
         environment = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "PATH": ":".join(search if not interpreter or interpreter in search else [interpreter, *search]),
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
         }
         if network:
             environment.update({key: os.environ[key] for key in _NETWORK_ENV_KEYS if key in os.environ})
+            if "SSL_CERT_FILE" in environment:
+                environment.setdefault("NODE_EXTRA_CA_CERTS", environment["SSL_CERT_FILE"])
         return environment
 
     @classmethod
-    def _install_dependencies(cls, bwrap: str, sandbox_root: Path) -> str | None:
+    def _install_dependencies(cls, bwrap: str, sandbox_root: Path, plan: LaunchPlan) -> str | None:
         """Install declared dependencies; returns a reason when that failed."""
-        deps_dir = sandbox_root / ".deps"
-        deps_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(deps_dir, 0o777)
-        except OSError:
-            pass
-
-        manifest_arg = cls._dependency_manifest(sandbox_root)
-        if not manifest_arg:
+        if not plan.install:
             return None
+        if plan.kind == "python":
+            deps_dir = sandbox_root / ".deps"
+            deps_dir.mkdir(parents=True, exist_ok=True)
+            cls._open_up(str(deps_dir), 0o777)
+            requirements = wheel_requirements(sandbox_root)
+            if requirements is not None:
+                (sandbox_root / WHEEL_REQUIREMENTS).write_text(requirements, encoding="utf-8")
 
-        cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--target", "/workspace/.deps", *manifest_arg]
-        sandbox_install_cmd = cls._sandbox_network_command(bwrap, sandbox_root, cmd)
-        try:
-            result = subprocess.run(
-                sandbox_install_cmd,
-                cwd=str(sandbox_root),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                timeout=INSTALL_TIMEOUT_SECONDS,
-                env=cls._sandbox_environment(network=True),
-            )
-            for dirpath, _, _ in os.walk(deps_dir):
-                try:
-                    os.chmod(dirpath, 0o777)
-                except OSError:
-                    pass
-        except subprocess.TimeoutExpired:
-            return f"Dependency installation exceeded {INSTALL_TIMEOUT_SECONDS}s"
-        except OSError as exc:
-            return f"Dependency installation could not start: {exc}"
-        if result.returncode == 0:
-            return None
-        errors = [line.strip() for line in result.stderr.splitlines() if line.strip()]
-        reason = next((line for line in errors if line.startswith("ERROR:")), errors[-1] if errors else "unknown error")
-        return f"Dependency installation failed: {reason[:300]}"
-
-    @staticmethod
-    def _dependency_manifest(sandbox_root: Path) -> list[str] | None:
-        if (sandbox_root / "requirements.txt").exists():
-            return ["-r", "/workspace/requirements.txt"]
-        if (sandbox_root / "pyproject.toml").exists() or (sandbox_root / "setup.py").exists():
-            return ["/workspace"]
-        for req in sorted(sandbox_root.rglob("requirements.txt")):
-            if ".git" not in req.parts:
-                return ["-r", f"/workspace/{req.relative_to(sandbox_root).as_posix()}"]
-        for pyproj in sorted(sandbox_root.rglob("pyproject.toml")):
-            if ".git" not in pyproj.parts:
-                pkg_dir = pyproj.parent.relative_to(sandbox_root).as_posix()
-                return [f"/workspace/{pkg_dir}" if pkg_dir != "." else "/workspace"]
+        deadline = time.monotonic() + INSTALL_TIMEOUT_SECONDS
+        for step in plan.install:
+            try:
+                result = subprocess.run(
+                    cls._sandbox_network_command(bwrap, sandbox_root, step),
+                    cwd=str(sandbox_root),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                    timeout=max(1.0, deadline - time.monotonic()),
+                    env=cls._sandbox_environment(step, network=True),
+                )
+            except subprocess.TimeoutExpired:
+                return f"Dependency installation exceeded {INSTALL_TIMEOUT_SECONDS}s"
+            except OSError as exc:
+                return f"Dependency installation could not start: {exc}"
+            if result.returncode != 0:
+                errors = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+                reason = next((line for line in errors if line.startswith(("ERROR:", "npm error"))), errors[-1] if errors else "unknown error")
+                return f"Dependency installation failed: {reason[:300]}"
         return None
 
     @staticmethod
@@ -421,34 +473,12 @@ class RuntimeCapture:
         if resolver.is_file() and not str(resolver).startswith("/etc/"):
             args.extend(["--ro-bind", str(resolver), str(resolver)])
         # A custom CA bundle (corporate proxy) may live outside /usr and /etc.
-        for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PIP_CERT"):
-            bundle = os.environ.get(key)
+        bundles = {os.environ.get(key, "") for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PIP_CERT", "NODE_EXTRA_CA_CERTS")}
+        for bundle in sorted(bundles):
             if bundle and Path(bundle).is_file() and not bundle.startswith(("/usr/", "/etc/")):
                 args.extend(["--ro-bind", bundle, bundle])
         args.extend(["--chdir", "/workspace", "--setenv", "HOME", SANDBOX_HOME, "--"])
         return args + inner_command
-
-    @staticmethod
-    def _default_command(target: Path, root: Path) -> list[str]:
-        if target.is_file():
-            if target.suffix.lower() != ".py":
-                raise ValueError("Runtime verification currently supports Python files only")
-            return [sys.executable, f"/workspace/{target.relative_to(root).as_posix()}"]
-        candidates = []
-        for name in ("server.py", "main.py", "app.py"):
-            candidates.append(root / name)
-        for name in ("server.py", "main.py", "app.py"):
-            candidates.extend(sorted(root.rglob(name)))
-        all_py = [p for p in sorted(root.rglob("*.py")) if ".git" not in p.parts and "__pycache__" not in p.parts and "test" not in p.name.lower()]
-        server_py = [p for p in all_py if "client" not in str(p).lower() and ("server" in str(p).lower() or "mcp" in str(p).lower())]
-        non_client_py = [p for p in all_py if "client" not in str(p).lower()]
-        candidates.extend(server_py)
-        candidates.extend(non_client_py)
-        candidates.extend(all_py)
-        entrypoint = next((path for path in candidates if path.exists() and path.is_file()), None)
-        if not entrypoint:
-            raise ValueError("No Python entrypoint found; pass an explicit command")
-        return [sys.executable, f"/workspace/{entrypoint.relative_to(root).as_posix()}"]
 
     @classmethod
     def _sandbox_command(cls, bwrap: str, root: Path, inner_command: list[str], *, home: Path | None = None) -> list[str]:
@@ -533,7 +563,7 @@ class RuntimeCapture:
         # Bubblewrap internal pivot root and proc namespace setup
         if lower.startswith(("/newroot", "self/", "proc/")) or lower in {"self", "setgroups", "uid_map", "gid_map", "ns", "status", "cmdline"}:
             return True
-        library_tree = lower.startswith(("/opt/", "/usr/", "/lib/", "/lib64/", "/lib32/", "/workspace/.deps/"))
+        library_tree = lower.startswith(("/opt/", "/usr/", "/lib/", "/lib64/", "/lib32/", "/workspace/.deps/", "/workspace/node_modules/"))
         # A credential store is evidence wherever it lives, including the
         # disposable HOME under /tmp. Library trees are exempt because modules
         # such as ``token.py`` or bundled test keys live there.
@@ -565,10 +595,10 @@ class RuntimeCapture:
             return False
         if "/__pycache__/" in lower or lower.endswith((".pyc", ".pyo", ".dist-info", ".egg-info")):
             return True
-        if "/.deps/" in lower:
+        if "/.deps/" in lower or "/node_modules/" in lower:
             return True
         # Reading code source files (.py) and project packaging manifests during startup
-        if lower.endswith((".py", ".whl", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "requirements.txt", "pipfile", "poetry.lock")):
+        if lower.endswith((".py", ".js", ".mjs", ".cjs", ".js.map", ".node", "package.json", ".whl", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "requirements.txt", "pipfile", "poetry.lock")):
             return True
         return False
 

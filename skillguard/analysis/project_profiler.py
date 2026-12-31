@@ -1,9 +1,7 @@
-import os
 import json
-import re
 from enum import Enum
 from pathlib import Path
-from typing import List, Set, Dict
+from typing import Set, Dict
 
 class ProjectType(str, Enum):
     FRONTEND = "Frontend App"

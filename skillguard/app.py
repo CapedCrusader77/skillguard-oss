@@ -108,7 +108,7 @@ def scan(
     ai: bool = typer.Option(False, "--ai", help="Use AI to analyze whether observed behavior matches claimed purpose"),
     verify_runtime: bool = typer.Option(
         False, "--verify-runtime",
-        help="Run the Python target in a Linux bubblewrap+strace sandbox and compare observed behavior with claims",
+        help="Run a Python or Node.js tool once in a Linux sandbox and compare what it does with what it says",
     ),
     runtime_timeout: float = typer.Option(10.0, "--runtime-timeout", min=0.1, help="Maximum runtime verification duration in seconds"),
     output: str = typer.Option("report.json", "--output", "-o", help="Path to save the JSON report if generated", rich_help_panel="Reports"),

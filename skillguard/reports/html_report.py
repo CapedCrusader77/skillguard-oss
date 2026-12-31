@@ -442,9 +442,13 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
             ("Programs", [" ".join(item.arguments) or item.executable for item in runtime.subprocesses]),
         ) if lines
     )
+    placeholders = ""
+    if runtime.placeholder_variables:
+        placeholders = f'<p class="muted" style="margin-top:1rem">Started with made-up values for {e(", ".join(runtime.placeholder_variables))}, because it does not start without them.</p>'
     content = (
         f'<dl class="facts">{figures}</dl>'
         + (f'<ul class="notes">{problems}</ul>' if problems else f'<p class="tag good">{icon("good")}Nothing beyond its description was observed.</p>')
+        + placeholders
         + (f'<div class="columns" style="margin-top:1.75rem">{observed}</div>' if observed else "")
     )
     return _block(prefix, "runtime", "What happened when it ran", content, f"One sandboxed run of {runtime.entrypoint or 'the entry point'}. Its connections were blocked and recorded", nav_label="Runtime")
@@ -474,7 +478,7 @@ def _coverage_block(prefix: str, repository: RepositoryReport) -> str:
     if repository.suppressed:
         notes.append(("medium", f"{plural(repository.suppressed, 'finding')} hidden by a baseline"))
     if repository.runtime_verification is None:
-        notes.append(("low", "The code was read, not run. --verify-runtime also observes one sandboxed run of a Python tool."))
+        notes.append(("low", "The code was read, not run. Add --verify-runtime to observe one sandboxed run of a Python or Node.js tool."))
     items = "".join(f'<li><span class="tag {name}">{icon(name)}</span><span>{e(text)}</span></li>' for name, text in notes)
     return _block(prefix, "coverage", "What was checked", f'<ul class="notes">{items}</ul>', "", nav_label="Coverage")
 

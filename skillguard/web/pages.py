@@ -68,7 +68,7 @@ def _change(entry: ScanEntry, previous: ScanEntry | None) -> str:
 def home_page(entries: list[ScanEntry], previous: dict[str, ScanEntry | None], token: str, *, sandbox: bool, target: str = "") -> str:
     sandbox_option = (
         '<label class="check"><input type="checkbox" name="runtime"> <span>Also run it in a sandbox<br>'
-        '<span class="muted small">Python tools only. Its dependencies are downloaded first; the tool itself gets no network access and cannot see your files.</span></span></label>'
+        '<span class="muted small">Python and Node.js tools. Dependencies are downloaded first; the tool itself gets no network access and cannot see your files.</span></span></label>'
         if sandbox else
         '<label class="check off"><input type="checkbox" name="runtime" disabled> <span>Also run it in a sandbox<br>'
         '<span class="muted small">Needs Linux with bubblewrap and strace.</span></span></label>'
