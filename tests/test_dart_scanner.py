@@ -37,7 +37,7 @@ class TestDartScannerNetworkDetection:
         f = write_dart(tmp_path, "api.dart", "final resp = await http.get(Uri.parse(url));")
         findings = DartScanner(f, tmp_path).scan()
         ids = {fn.id for fn in findings}
-        assert "NET201" in ids
+        assert "NET008" in ids
 
     def test_http_post(self, tmp_path):
         f = write_dart(tmp_path, "api.dart", "final resp = await http.post(Uri.parse(url), body: data);")
@@ -128,7 +128,7 @@ class WeatherService {
         findings = DartScanner(f, tmp_path).scan()
         ids = {fn.id for fn in findings}
         # Should detect http.get (NET201), Dio (NET203), Platform.environment (SEC201), File (FIL201)
-        assert "NET201" in ids
+        assert "NET008" in ids
         assert "NET203" in ids
         assert "SEC201" in ids
         assert "FIL201" in ids

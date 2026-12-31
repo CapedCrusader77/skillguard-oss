@@ -40,6 +40,7 @@ from skillguard.core.repository_discovery import (
 )
 from skillguard.core.rules import rules_for, severity_rank
 from skillguard.core.scoring import evaluate_risk
+from skillguard.core.test_code import CAPABILITY_RULES, is_test_file, tests_are_used
 from skillguard.core.trust_score import TrustScoreReport, calculate_trust_score
 from skillguard.core.verdict import VERDICTS, portfolio_verdict, repository_verdict, score_for_verdict
 from skillguard.models.finding import Finding, make_finding
@@ -211,6 +212,7 @@ def collect_findings(target: RepositoryTarget, options: ScanOptions, nested_root
     if nested_roots:
         findings = [f for f in findings if not any(repo in (base / f.file).parents for repo in nested_roots)]
     findings = [f for f in findings if not is_excluded(f.file, options.exclude) and f.id not in options.disabled_rules]
+    _set_tests_apart(findings, base, target.files)
     _add_context(findings, base, target.relative_root)
 
     coverage = ScanCoverage(
@@ -220,6 +222,17 @@ def collect_findings(target: RepositoryTarget, options: ScanOptions, nested_root
         failed_checks=failed,
     )
     return findings, coverage
+
+
+def _set_tests_apart(findings: list[Finding], base: Path, files: list[Path]) -> None:
+    """Lower what only the project's tests do, unless other code loads them."""
+    in_tests = [finding for finding in findings if is_test_file(finding.file) and CAPABILITY_RULES.match(finding.id)]
+    if not in_tests or tests_are_used(base, files):
+        return
+    for finding in in_tests:
+        finding.in_tests = True
+        if finding.severity == "HIGH":
+            finding.severity, finding.message = "MEDIUM", f"{finding.message} (in the project's tests)"
 
 
 def _add_context(findings: list[Finding], base: Path, scope: str) -> None:
@@ -301,7 +314,7 @@ def permission_footprint(findings: list[Finding], behavior: BehaviorProfile | No
 
     return PermissionFootprint(
         network_access=level(behavior.network_access, bool(network & sends_data)),
-        filesystem_access=level(behavior.filesystem_access, bool(files & {"FIL003", "FIL005", "FIL006", "FIL102", "FIL104", "TNT003", "PER001", "PER002"} or "DKR005" in all_ids)),
+        filesystem_access=level(behavior.filesystem_access, bool(files & {"FIL003", "FIL005", "FIL006", "FIL102", "FIL104", "FIL301", "TNT003", "PER001", "PER002"} or "DKR005" in all_ids)),
         environment_access=level(behavior.credential_access or bool(secrets), behavior.credential_access),
         database_access=high if behavior.database_access else none,
         browser_automation=high if behavior.browser_automation else none,
@@ -334,14 +347,17 @@ def scan_repository(
     findings = [f for f in findings if f.fingerprint not in options.baseline]
     suppressed = found - len(findings)
 
+    used = [finding for finding in findings if not finding.in_tests]
+    apart = {finding.file for finding in findings if finding.in_tests}
+    base = root.parent if root.is_file() else root
     try:
-        behavior = BehaviorAnalyzer().analyze_behavior(root, findings, files=target.files)
+        behavior = BehaviorAnalyzer().analyze_behavior(root, used, files=[path for path in target.files if relative_path(path, base) not in apart])
     except Exception as error:
         behavior = None
         coverage.failed_checks.append(f"BehaviorAnalyzer: {type(error).__name__}")
 
     score, risk = evaluate_risk(findings, root)
-    trust = calculate_trust_score(findings, root, behavior=behavior, full_analysis=options.runs_supply_chain)
+    trust = calculate_trust_score(used, root, behavior=behavior, full_analysis=options.runs_supply_chain)
     reported = [f for f in findings if f.severity.upper() in REPORTED_SEVERITIES]
     merged = merge_observations((f for f in findings if f.severity.upper() not in REPORTED_SEVERITIES), target.relative_root)
     observations = [f for f in merged if f.fingerprint not in options.baseline]
@@ -372,7 +388,7 @@ def scan_repository(
         score=score,
         risk=risk,
         trust_score=trust,
-        permission_footprint=permission_footprint(findings, behavior),
+        permission_footprint=permission_footprint(used, behavior),
         findings=sorted(reported, key=lambda f: (severity_rank(f.severity), f.file, f.line)),
         observations=observations,
         suppressed=suppressed,

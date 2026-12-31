@@ -15,6 +15,7 @@ from skillguard.analyzers.prompt_patterns import (
 from skillguard.core.files import iter_files, read_text, relative_path
 from skillguard.core.repository_discovery import SUPPORTED_EXTENSIONS
 from skillguard.models.finding import Finding, make_finding
+from skillguard.scanners.pattern_scanner import LANGUAGES
 from skillguard.scanners.python_scanner import parse_source
 from skillguard.scanners.shell_scanner import RE_DECODE_TO_SHELL, RE_DOWNLOAD_TO_SHELL, RE_REVERSE_SHELL
 
@@ -42,6 +43,7 @@ _ROUTINE_COMMAND = re.compile(r"^(?:git\s+(?:status|diff|log|branch|show|rev-par
 _PYTHON_TEXT_KEYWORDS = {"description", "instructions", "prompt", "system_prompt", "help"}
 _TOOL_HINT = re.compile(r"\bmcp\b|\btool\b|function_tool|modelcontextprotocol|langchain|crewai|autogen|inputSchema", re.I)
 _JS_DESCRIPTION = re.compile(r"\b(?:description|instructions|describe)\s*(?::|\()\s*(\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)")
+_DESCRIPTION_TEXT = re.compile(r"description\s*(?:[(:=]\s*){1,2}(\"(?:[^\"\\\n]|\\.){1,8000}\"|`[^`]{1,8000}`|\"\"\"[\s\S]{1,8000}?\"\"\")", re.I)
 _JS_TOOL_CALL = re.compile(r"\.\s*(?:tool|registerTool|addTool)\s*\(\s*(?:\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`)\s*,\s*(\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)")
 
 
@@ -106,6 +108,8 @@ class AgentInstructionAnalyzer(BaseAnalyzer):
                 self._python_descriptions(text, report)
             elif SUPPORTED_EXTENSIONS.get(path.suffix.lower()) in {"JavaScript", "TypeScript"}:
                 self._javascript_descriptions(text, report)
+            elif SUPPORTED_EXTENSIONS.get(path.suffix.lower()) in LANGUAGES:
+                self._other_descriptions(text, report)
             elif path.name.lower() in _TOOL_MANIFESTS:
                 self._manifest_descriptions(text, report)
         return findings
@@ -183,6 +187,16 @@ class AgentInstructionAnalyzer(BaseAnalyzer):
                 value = literal.group(1)[1:-1].replace("\\n", " \n")
                 for match in find_manipulation(value, is_tool_description=True):
                     report.add(TextMatch(match.rule_id, literal.start(1), match.message, match.severity, match.confidence))
+
+    @staticmethod
+    def _other_descriptions(text: str, report: "_Reporter") -> None:
+        """Descriptions in Go, Rust, Java, C#, and similar code that uses an MCP library."""
+        if "mcp" not in text.lower():
+            return
+        for literal in _DESCRIPTION_TEXT.finditer(text):
+            value = literal.group(1).strip("\"`").replace("\\n", " \n")
+            for match in find_manipulation(value, is_tool_description=True):
+                report.add(TextMatch(match.rule_id, literal.start(1), match.message, match.severity, match.confidence))
 
     @staticmethod
     def _manifest_descriptions(text: str, report: "_Reporter") -> None:

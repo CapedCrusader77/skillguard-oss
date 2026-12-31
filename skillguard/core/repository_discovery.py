@@ -34,12 +34,15 @@ SUPPORTED_EXTENSIONS = {
     ".sh": "Shell",
     ".bash": "Shell",
     ".zsh": "Shell",
-}
-
-# Extensible extensions mapping for future languages
-EXTENSIBLE_EXTENSIONS = {
     ".go": "Go",
     ".rs": "Rust",
+    ".java": "Java",
+    ".kt": "Kotlin",
+    ".kts": "Kotlin",
+    ".cs": "C#",
+    ".rb": "Ruby",
+    ".php": "PHP",
+    ".swift": "Swift",
 }
 
 # Flutter standard structural subdirectories.
@@ -55,6 +58,8 @@ FLUTTER_STRUCTURAL_DIRS = {
     "windows",
     "linux",
 }
+
+_TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e"}
 
 # Build output is normally skipped because its source is scanned instead. A
 # published package often contains nothing else, so these are scanned when the
@@ -116,6 +121,14 @@ PROJECT_MARKERS = {
     "mcp.json",
     "manifest.json",
     "Dockerfile",
+    "go.mod",
+    "Cargo.toml",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "Gemfile",
+    "composer.json",
+    "Package.swift",
 }
 
 
@@ -127,16 +140,8 @@ def is_project_root(path: Path) -> bool:
 
 
 def discover_language(file_path: Path) -> str | None:
-    """
-    Returns the programming language of a file based on its extension,
-    supporting both current and future extensible formats.
-    """
-    ext = file_path.suffix.lower()
-    if ext in SUPPORTED_EXTENSIONS:
-        return SUPPORTED_EXTENSIONS[ext]
-    if ext in EXTENSIBLE_EXTENSIONS:
-        return EXTENSIBLE_EXTENSIONS[ext]
-    return None
+    """The programming language of a file, by its extension."""
+    return SUPPORTED_EXTENSIONS.get(file_path.suffix.lower())
 
 def detect_flutter_roots(root_path: Path) -> set[Path]:
     """
@@ -269,7 +274,7 @@ def get_scan_targets(root_path: Path) -> tuple[list[Path], dict[str, int], int]:
                 if len(parts) > 1:
                     first_dir = parts[0]
                     # Skip Flutter structural dirs — they belong to the parent
-                    if first_dir not in FLUTTER_STRUCTURAL_DIRS:
+                    if first_dir not in FLUTTER_STRUCTURAL_DIRS and first_dir not in _TEST_DIRS:
                         active_subdirs.add(path / first_dir)
                     else:
                         has_root_files = True  # treat as belonging to root
@@ -336,8 +341,9 @@ def group_files_by_repository(
                 parts = relative.parts
                 if len(parts) > 1:
                     first_dir = parts[0]
-                    # A Flutter structural directory belongs to the project above it.
-                    repo_path = root_path if first_dir in FLUTTER_STRUCTURAL_DIRS else root_path / first_dir
+                    # A Flutter structural directory belongs to the project above it,
+                    # and so do tests.
+                    repo_path = root_path if first_dir in FLUTTER_STRUCTURAL_DIRS or first_dir in _TEST_DIRS else root_path / first_dir
                 else:
                     repo_path = root_path
                 repos.setdefault(repo_path, []).append(f)

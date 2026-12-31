@@ -8,7 +8,7 @@ from skillguard.core.repository_discovery import get_scan_targets
 from skillguard.models.finding import Finding
 
 # Rules that only say "an environment variable is read here".
-ENVIRONMENT_RULES = {"SEC001", "SEC002", "SEC102", "SEC201"}
+ENVIRONMENT_RULES = {"SEC001", "SEC002", "SEC102", "SEC201", "SEC301"}
 
 
 class BehaviorAnalyzer:

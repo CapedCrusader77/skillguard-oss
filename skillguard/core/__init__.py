@@ -1,4 +1,3 @@
-from skillguard.core.constants import RULE_METADATA, RULE_SCORES
 from skillguard.core.github_scanner import (
     CloneFailureError,
     GitHubScannerError,
@@ -25,8 +24,6 @@ from skillguard.core.trust_score import TrustScoreReport, calculate_trust_score
 __all__ = [
     "FLUTTER_STRUCTURAL_DIRS",
     "ID_SCORES",
-    "RULE_METADATA",
-    "RULE_SCORES",
     "CloneFailureError",
     "GitHubScannerError",
     "GitHubTarget",

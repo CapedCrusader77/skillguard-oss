@@ -7,6 +7,7 @@ from skillguard.scanners.dart_scanner import DartScanner
 from skillguard.scanners.file_detector import FileDetector
 from skillguard.scanners.javascript_scanner import JavaScriptScanner
 from skillguard.scanners.network_detector import NetworkDetector
+from skillguard.scanners.pattern_scanner import LANGUAGES, PatternScanner
 from skillguard.scanners.python_scanner import BaseDetector, scan_file
 from skillguard.scanners.secret_detector import SecretDetector
 from skillguard.scanners.shell_scanner import ShellScanner
@@ -16,7 +17,6 @@ _SCANNERS = {
     "Python": scan_file,
     "JavaScript": lambda path, root: JavaScriptScanner(path, root).scan(),
     "TypeScript": lambda path, root: TypeScriptScanner(path, root).scan(),
-    "Dart": lambda path, root: DartScanner(path, root).scan(),
     "Shell": lambda path, root: ShellScanner(path, root).scan(),
 }
 
@@ -27,9 +27,14 @@ def scan_source_file(file_path: Path, project_root: Path) -> list[Finding]:
     from skillguard.core.repository_discovery import discover_language
     from skillguard.models.finding import make_finding
 
-    scanner = _SCANNERS.get(discover_language(file_path) or "")
+    language = discover_language(file_path) or ""
+    scanner = _SCANNERS.get(language)
     if scanner is None:
-        return []
+        if language not in LANGUAGES:
+            return []
+
+        def scanner(path: Path, root: Path) -> list[Finding]:
+            return PatternScanner(path, root, language).scan()
     try:
         size = file_path.stat().st_size
     except OSError:
@@ -48,6 +53,7 @@ __all__ = [
     "FileDetector",
     "JavaScriptScanner",
     "NetworkDetector",
+    "PatternScanner",
     "SecretDetector",
     "ShellScanner",
     "TypeScriptScanner",

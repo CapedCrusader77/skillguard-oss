@@ -13,6 +13,7 @@ class Finding(BaseModel):
     message: str = Field(..., description="Human-readable description of the risk")
     snippet: str | None = Field(None, description="Source line of the detection, with credentials masked")
     occurrences: int = Field(1, description="Number of detections merged into this entry")
+    in_tests: bool = Field(False, description="Found only in the project's own tests, which users do not run")
     fingerprint: str | None = Field(None, description="Stable identity that survives unrelated line shifts")
 
     def compute_fingerprint(self, ordinal: int = 0, *, scope: str = "", code: str | None = None) -> str:

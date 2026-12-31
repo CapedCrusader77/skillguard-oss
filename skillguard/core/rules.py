@@ -94,6 +94,10 @@ _CATALOG: tuple[Rule, ...] = (
     Rule("CMD201", "Process started with Process.run", "HIGH", COMMAND, _SHELL_WHY, _SHELL_FIX, "CWE-78"),
     Rule("CMD202", "Process started with Process.start", "HIGH", COMMAND, _SHELL_WHY, _SHELL_FIX, "CWE-78"),
     # ------------------------------------------------------ shell: commands
+    Rule("CMD401", "Program started", "HIGH", COMMAND, _SHELL_WHY, _SHELL_FIX, "CWE-78"),
+    Rule("CMD402", "Shell command put together at run time", "HIGH", COMMAND,
+         "A shell runs text that the program builds from variables. If part of it comes from a tool argument, whoever controls the argument controls the shell.",
+         "Start the program directly with a list of arguments, without a shell.", "CWE-78"),
     Rule("CMD301", "Reverse shell", "CRITICAL", COMMAND,
          "The script connects a shell to a remote machine, which gives whoever listens there full control.",
          "Do not run this. Treat any machine that ran it as compromised.", "CWE-506"),
@@ -127,6 +131,7 @@ _CATALOG: tuple[Rule, ...] = (
     Rule("FIL104", "Files deleted", "MEDIUM", FILES,
          "The tool removes files or whole directory trees.",
          "Limit deletion to a directory the tool created, and resolve symlinks before removing anything.", "CWE-73"),
+    Rule("FIL301", "File written", "LOW", FILES, "The tool writes local files.", _FILE_FIX),
     Rule("FIL201", "File object created", "LOW", FILES, "The app opens local files.", _FILE_FIX),
     Rule("FIL202", "Directory object created", "LOW", FILES, "The app accesses local directories.", _FILE_FIX),
     # ---------------------------------------------------------- persistence
@@ -145,7 +150,7 @@ _CATALOG: tuple[Rule, ...] = (
     Rule("NET006", "Request made with urllib", "LOW", NETWORK, "The tool talks to a remote server.", _NET_FIX),
     Rule("NET007", "Raw socket opened", "MEDIUM", NETWORK,
          "Raw sockets bypass the usual HTTP libraries and their proxies and logging.", _NET_FIX),
-    Rule("NET008", "Request made with aiohttp or another HTTP client", "MEDIUM", NETWORK, "The tool talks to a remote server.", _NET_FIX),
+    Rule("NET008", "Request made with an HTTP client", "MEDIUM", NETWORK, "The tool talks to a remote server.", _NET_FIX),
     Rule("NET009", "TLS certificate checks disabled", "HIGH", NETWORK,
          "Without certificate checks anyone on the network path can read or replace the traffic.",
          "Remove verify=False (or rejectUnauthorized: false) and install the missing CA certificate instead.", "CWE-295"),
@@ -171,6 +176,7 @@ _CATALOG: tuple[Rule, ...] = (
          "A key, token, or password is stored in a file. Anyone who can read the repository can use it.",
          "Revoke the credential now, then load it from the environment or a secret manager. Deleting the line is not enough because Git keeps history.", "CWE-798"),
     Rule("SEC102", "Environment read through process.env", "LOW", SECRETS, "The tool reads environment variables, which often hold API keys.", _ENV_FIX),
+    Rule("SEC301", "Environment variables read", "LOW", SECRETS, "The tool reads environment variables, which often hold API keys.", _ENV_FIX),
     Rule("SEC201", "Environment read through Platform.environment", "LOW", SECRETS, "The app reads environment variables, which often hold API keys.", _ENV_FIX),
     # ----------------------------------------------------------- data flows
     Rule("TNT001", "Credentials flow into a network request", "CRITICAL", SECRETS,
