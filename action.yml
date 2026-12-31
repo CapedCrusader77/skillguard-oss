@@ -13,9 +13,9 @@ inputs:
     required: false
     default: 'true'
   trust_threshold:
-    description: 'Minimum acceptable trust score (0-100) before failing the build'
+    description: 'Minimum trust score (0-100). Below 40 is dangerous, below 60 high risk, below 85 needs review'
     required: false
-    default: '85'
+    default: '60'
   fail_on_critical:
     description: 'Whether to fail the build if any CRITICAL security findings are detected (true/false)'
     required: false

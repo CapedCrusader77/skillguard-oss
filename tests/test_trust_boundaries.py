@@ -19,7 +19,7 @@ from skillguard.analysis.runtime_capture import RuntimeCapture, RuntimeFileAcces
 from skillguard.analysis.runtime_verification import verify_runtime
 from skillguard.core.github_scanner import InvalidGitHubURLError, is_github_url, parse_github_url
 from skillguard.core.sensitive_paths import is_credential_store
-from skillguard.core.verdict import DANGEROUS, HIGH_RISK, REVIEW, SAFE, portfolio_verdict, repository_verdict
+from skillguard.core.verdict import DANGEROUS, HIGH_RISK, REVIEW, SAFE, SCORE_BANDS, portfolio_verdict, repository_verdict, score_for_verdict
 from skillguard.models.finding import Finding
 from skillguard.models.risk import RiskLevel
 from skillguard.reports.markdown_report import render_markdown
@@ -76,6 +76,14 @@ def test_portfolio_verdict_follows_the_worst_repository():
     assert portfolio_verdict([SAFE, HIGH_RISK], 95)[0] == HIGH_RISK
     assert portfolio_verdict([SAFE], 100)[0] == SAFE
     assert portfolio_verdict([SAFE], 30)[0] == DANGEROUS
+
+
+@pytest.mark.parametrize("verdict", list(SCORE_BANDS))
+def test_scores_stay_in_their_band_and_in_order(verdict: str):
+    low, high = SCORE_BANDS[verdict]
+    scores = [score_for_verdict(score, verdict) for score in range(101)]
+    assert scores == sorted(scores)
+    assert min(scores) == low and max(scores) == high
 
 
 # --- AI providers -----------------------------------------------------------

@@ -15,6 +15,10 @@ DANGEROUS = "DANGEROUS"
 # Ordered from most to least trustworthy.
 VERDICTS = (SAFE, REVIEW, HIGH_RISK, DANGEROUS)
 
+# Lowest and highest score of each verdict. The two are read together, so
+# "95 out of 100" must never appear next to DANGEROUS.
+SCORE_BANDS = {SAFE: (85, 100), REVIEW: (60, 84), HIGH_RISK: (40, 59), DANGEROUS: (0, 39)}
+
 _AI_VERDICTS = {
     "SAFE": SAFE,
     "REVIEW REQUIRED": REVIEW,
@@ -67,6 +71,18 @@ def repository_verdict(
     if ai_verdict:
         verdict = worst([verdict, _AI_VERDICTS.get(ai_verdict.strip().upper(), REVIEW)])
     return verdict
+
+
+def score_for_verdict(score: int, verdict: str) -> int:
+    """Express a 0-100 score within the band of its verdict.
+
+    Rescaling, rather than cutting off at the top of the band, keeps the order:
+    a project with more problems always scores lower than one with fewer.
+    """
+    low, high = SCORE_BANDS.get(verdict, SCORE_BANDS[REVIEW])
+    if verdict == SAFE:
+        return max(low, min(high, score))
+    return low + round(max(0, score - low) * (high - low) / (100 - low))
 
 
 def portfolio_verdict(repository_verdicts: Iterable[str], overall_trust: int) -> tuple[str, str]:

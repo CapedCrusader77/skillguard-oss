@@ -23,12 +23,6 @@ SEVERITY_DEDUCTIONS = {
     "HIGH": 15,
 }
 
-# A repository with a CRITICAL finding is DANGEROUS, so its score has to fall in
-# the DANGEROUS band (below 40). Averaging categories alone produced "95/100"
-# next to a DANGEROUS verdict.
-CRITICAL_SCORE_CEILING = 39
-
-
 def calculate_trust_score(
     findings: List[Finding],
     repo_path: Path = None,
@@ -166,8 +160,6 @@ def calculate_trust_score(
     code_scores = [score for name, score in scores.items() if name != "Agent Safety"]
     overall = int(round(sum(code_scores) / len(code_scores))) - (100 - scores["Agent Safety"])
     overall = max(0, overall)
-    if any(f.severity.upper() == "CRITICAL" for f in security_findings):
-        overall = min(overall, CRITICAL_SCORE_CEILING)
 
     # Extract Top Risks (restricted to HIGH/CRITICAL)
     sorted_findings = sorted(

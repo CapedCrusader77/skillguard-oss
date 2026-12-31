@@ -70,7 +70,7 @@ def main(argv: list[str]) -> int:
         write_outputs(summary, report_path)
         return 0
 
-    raw_threshold = os.environ.get("TRUST_THRESHOLD", "85")
+    raw_threshold = os.environ.get("TRUST_THRESHOLD", "60")
     try:
         threshold = int(raw_threshold)
     except ValueError:

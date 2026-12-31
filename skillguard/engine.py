@@ -41,7 +41,7 @@ from skillguard.core.repository_discovery import (
 from skillguard.core.rules import rules_for, severity_rank
 from skillguard.core.scoring import evaluate_risk
 from skillguard.core.trust_score import TrustScoreReport, calculate_trust_score
-from skillguard.core.verdict import VERDICTS, portfolio_verdict, repository_verdict
+from skillguard.core.verdict import VERDICTS, portfolio_verdict, repository_verdict, score_for_verdict
 from skillguard.models.finding import Finding, make_finding
 from skillguard.models.report import (
     ExecutiveSummary,
@@ -349,9 +349,10 @@ def scan_repository(
     evaluation = _evaluate_claims(target, options, behavior, events) if options.evaluates_claims else None
     verification = _verify_runtime(target, options, events) if options.verify_runtime else None
 
+    # The claims score starts at 95, so without a mismatch it says nothing.
     lowest = min([
         trust.overall_score,
-        *([evaluation.trust_score] if evaluation else []),
+        *([evaluation.trust_score] if evaluation and (evaluation.mismatches or evaluation.ai_trust_impact) else []),
         *([verification.verification_score] if verification and verification.verification_score is not None else []),
     ])
     unread = sum(1 for f in findings if f.id == "COV001")
@@ -363,6 +364,7 @@ def scan_repository(
         verification_incomplete=options.verify_runtime and not (verification and verification.verification_available),
         coverage_incomplete=bool(unread or coverage.failed_checks),
     )
+    trust.overall_score = score_for_verdict(lowest, verdict)
     return RepositoryReport(
         name=target.name,
         path=target.display_path,
