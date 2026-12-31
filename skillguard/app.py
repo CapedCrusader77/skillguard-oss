@@ -1,11 +1,9 @@
 """Command-line interface. Scanning itself lives in :mod:`skillguard.engine`."""
 
 import sys
-import tempfile
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator, List, Optional
+from typing import List, Optional
 
 import typer
 from rich.console import Console
@@ -18,13 +16,7 @@ from skillguard import __version__
 from skillguard.analysis.benchmark_runtime import run_runtime_benchmark
 from skillguard.core.baseline import BaselineError, load_baseline, write_baseline
 from skillguard.core.config import FAIL_ON_CHOICES, ConfigError, ScanConfig, load_config
-from skillguard.core.github_scanner import (
-    GitHubScannerError,
-    cleanup_repository,
-    clone_repository,
-    is_github_url,
-    parse_github_url,
-)
+from skillguard.core.diff import compare_reports
 from skillguard.core.rules import CATEGORY_LABELS, RULES, get_rule, severity_rank
 from skillguard.engine import (
     Discovery,
@@ -42,6 +34,7 @@ from skillguard.reports import write_html_report, write_report_json
 from skillguard.reports.console_report import print_header, print_report, severity_style, verdict_style
 from skillguard.reports.markdown_report import write_markdown_report
 from skillguard.reports.sarif_report import write_sarif_report
+from skillguard.sources import open_source
 
 __all__ = ["app", "aggregate_findings", "max_level"]
 
@@ -168,11 +161,17 @@ def scan(
 
     if not quiet:
         print_header(console, "SKILLGUARD", "Trust but Verify for AI Agent Skills, MCP Servers, and Plugins")
-    with _scan_source(path, quiet) as (scan_path, name):
-        try:
-            report = _run(scan_path, name, path, options, quiet)
-        except ScanError as error:
-            _fail(str(error))
+
+    def cloning() -> None:
+        if not quiet:
+            console.print(f"[bold blue]Cloning GitHub repository [cyan]{escape(path)}[/cyan] into temporary directory...[/bold blue]")
+
+    try:
+        with open_source(path, cloning) as source:
+            name = source.name
+            report = _run(source.path, name, path, options, quiet)
+    except ScanError as error:
+        _fail(str(error))
     if report is None:
         console.print("[yellow]WARNING: No supported files found to scan.[/yellow]")
         raise typer.Exit(code=0)
@@ -211,30 +210,6 @@ def gate_failures(report: Report, fail_on: str, min_trust: Optional[int]) -> Lis
     if min_trust is not None and summary.overall_trust_score < min_trust:
         failures.append(f"trust score {summary.overall_trust_score} is below the minimum of {min_trust}")
     return failures
-
-
-@contextmanager
-def _scan_source(path: str, quiet: bool = False) -> Iterator[tuple[Path, Optional[str]]]:
-    """Yield a local directory for a path or GitHub URL, and clean up after."""
-    if not is_github_url(path):
-        local = Path(path).resolve()
-        if not local.exists():
-            _fail(f"Path does not exist: {path}")
-        yield local, None
-        return
-    # The name must not contain "skillguard", which marks a self-scan.
-    directory = tempfile.mkdtemp(prefix="sg_clone_")
-    try:
-        name = parse_github_url(path).name
-        if not quiet:
-            console.print(f"[bold blue]Cloning GitHub repository [cyan]{escape(path)}[/cyan] into temporary directory...[/bold blue]")
-        cloned = clone_repository(path, directory)
-        yield cloned, name
-    except GitHubScannerError as error:
-        console.print(f"[bold red]GitHub Scan Error:[/] {escape(str(error))}")
-        raise typer.Exit(code=1)
-    finally:
-        cleanup_repository(directory)
 
 
 def _run(scan_path: Path, name: Optional[str], shown: str, options: ScanOptions, quiet: bool) -> Optional[Report]:
@@ -356,7 +331,7 @@ def benchmark(
         console.print(f"[bold blue]\\[{index}/{len(urls)}] Scanning repository:[/] [cyan]{escape(url)}[/cyan]")
         try:
             result = _benchmark_one(url, ScanOptions(full=full))
-        except (GitHubScannerError, ScanError) as error:
+        except ScanError as error:
             failed.append((url, str(error)))
             console.print(f"  [bold red]Skipped:[/] {escape(str(error))}\n")
             continue
@@ -378,12 +353,8 @@ def benchmark(
 
 def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:
     """Clone and scan one URL, combining nested projects into a single row."""
-    target = parse_github_url(url)
-    directory = tempfile.mkdtemp(prefix="sg_bench_")
-    try:
-        report = run_scan(clone_repository(url, directory), options, name=target.name, target=url)
-    finally:
-        cleanup_repository(directory)
+    with open_source(url) as source:
+        report = run_scan(source.path, options, name=source.name, target=url)
     root = next((r for r in report.repositories if not r.relative_root), report.repositories[0])
     if len(report.repositories) == 1:
         return root
@@ -396,6 +367,78 @@ def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:
         "observations": [f for r in report.repositories for f in r.observations],
         "verdict": report.executive_summary.verdict,
     })
+
+
+# ------------------------------------------------------------ comparing and serving
+
+
+@app.command()
+def compare(
+    before: str = typer.Argument(..., help="JSON report of the earlier scan"),
+    after: str = typer.Argument(..., help="JSON report of the later scan"),
+    fail_on_new: bool = typer.Option(False, "--fail-on-new", help="Exit with code 1 when the later scan has new high or critical findings"),
+):
+    """
+    Show what changed between two JSON reports of the same project.
+    """
+    reports = []
+    for path in (before, after):
+        try:
+            report = Report.model_validate_json(Path(path).read_text(encoding="utf-8"))
+        except OSError as error:
+            _fail(f"Could not read {path}: {error.strerror or error}")
+        except ValueError:
+            _fail(f"Not a SkillGuard JSON report: {path}")
+        if report.portfolio_summary is None:
+            _fail(f"This report is too old to compare: {path}")
+        reports.append(report)
+    diff = compare_reports(*reports)
+    if diff.is_empty:
+        console.print("[green]Nothing changed.[/green]")
+        return
+    for label, value in (("Verdict", f"{diff.verdict_before} -> {diff.verdict_after}"), ("Trust score", f"{diff.trust_before} -> {diff.trust_after} ({diff.trust_change:+d})")):
+        console.print(f"{label}: [bold]{value}[/bold]")
+    if diff.gained_capabilities:
+        console.print(f"[yellow]Now does more:[/yellow] {', '.join(diff.gained_capabilities)}")
+    if diff.lost_capabilities:
+        console.print(f"[green]Now does less:[/green] {', '.join(diff.lost_capabilities)}")
+    for title, sign, findings in (("New", "+", diff.added), ("Resolved", "-", diff.resolved)):
+        if findings:
+            console.print(f"\n[bold]{title} ({len(findings)})[/bold]")
+            for finding in findings:
+                style = severity_style(finding.severity)
+                console.print(f"  {sign} [{style}]{finding.severity}[/{style}] {finding.id} {escape(finding.message)} [dim]{escape(finding.file)}:{finding.line}[/dim]")
+    if fail_on_new and any(severity_rank(f.severity) <= severity_rank("HIGH") for f in diff.added):
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(8765, "--port", "-p", min=0, max=65535, help="Port on this computer; 0 picks a free one"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the dashboard in the default browser"),
+):
+    """
+    Start the local dashboard: scan from the browser and keep a history.
+    """
+    import webbrowser
+
+    from skillguard.web.server import Dashboard
+
+    try:
+        server = Dashboard(port)
+    except OSError as error:
+        _fail(f"Could not start on port {port}: {error.strerror or error}. Try another one with --port.")
+    console.print("[bold cyan]SkillGuard dashboard[/bold cyan] is running. Open this link to sign in:")
+    console.print(server.url, soft_wrap=True, highlight=False)
+    console.print(f"[dim]Scans are kept in {escape(str(server.store.directory))}. Press Ctrl+C to stop.[/dim]")
+    if open_browser:
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("Stopped.")
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

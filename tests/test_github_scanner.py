@@ -108,7 +108,7 @@ def test_cleanup_repository(mock_rmtree, tmp_path):
     cleanup_repository(str(tmp_path))
     mock_rmtree.assert_called_once()
 
-@patch("skillguard.app.clone_repository")
+@patch("skillguard.sources.clone_repository")
 def test_cli_github_scan(mock_clone_repository, tmp_path):
     repo_url = "https://github.com/user/my-cool-repo"
 

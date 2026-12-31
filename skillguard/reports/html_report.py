@@ -58,15 +58,15 @@ def write_html_report(report: Report, trust_report: TrustScoreReport | None, out
     return path
 
 
-def render_html_report(report: Report, trust_report: TrustScoreReport | None = None, *, home: str | None = None) -> str:
-    """Render a report. ``home`` adds a link back to the local dashboard."""
+def render_html_report(report: Report, trust_report: TrustScoreReport | None = None, *, home: str | None = None, actions: str = "") -> str:
+    """Render a report. The local dashboard adds a ``home`` link and ``actions``."""
     repositories = report.repositories or [_single_repository(report, trust_report)]
     summary = report.portfolio_summary or _summary_for(repositories[0], report)
     target = (report.metadata.target if report.metadata else "") or repositories[0].name
     several = len(repositories) > 1
 
     body = [
-        topbar(target, home=home),
+        topbar(target, home=home, actions=actions),
         _verdict(summary, repositories),
         '<nav class="sections" aria-label="Report sections" hidden><div class="wrap"></div></nav>',
         '<main id="content"><div class="wrap">',
@@ -233,7 +233,7 @@ def _findings_block(prefix: str, findings: list[Finding], repository: Repository
             f'<input class="field search" id="{prefix}-search" type="search" placeholder="Search by file, rule, or text" autocomplete="off"></div>'
             '<p class="result-count" role="status"></p>'
             # The first critical finding starts open, to show what a finding holds.
-            f'<div>{"".join(_finding(f, opened=index == 0 and f.severity.upper() == "CRITICAL") for index, f in enumerate(findings))}</div>'
+            f'<div{" class=long" if len(findings) > 150 else ""}>{"".join(_finding(f, opened=index == 0 and f.severity.upper() == "CRITICAL") for index, f in enumerate(findings))}</div>'
             '<div class="empty no-match" hidden><strong>No finding matches these filters</strong>'
             '<button class="button clear" type="button">Show all findings</button></div>'
         )
@@ -419,7 +419,7 @@ def _runtime_block(prefix: str, repository: RepositoryReport) -> str:
         + (f'<ul class="notes">{problems}</ul>' if problems else f'<p class="tag good">{icon("good")}Nothing beyond its description was observed.</p>')
         + (f'<div class="columns" style="margin-top:1.75rem">{observed}</div>' if observed else "")
     )
-    return _block(prefix, "runtime", "What happened when it ran", content, f"One sandboxed run of {runtime.entrypoint or 'the entry point'}, without network access", nav_label="Runtime")
+    return _block(prefix, "runtime", "What happened when it ran", content, f"One sandboxed run of {runtime.entrypoint or 'the entry point'}. Its connections were blocked and recorded", nav_label="Runtime")
 
 
 def _observed(title: str, lines: list[str]) -> str:
