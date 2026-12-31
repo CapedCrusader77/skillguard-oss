@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from skillguard.analysis.models import AccessMode, ClaimProfile, ClaimState, ResourceClaim
 from skillguard.analysis.runtime_capture import RuntimeFileAccess, RuntimeNetworkAccess, RuntimeProfile
+from skillguard.core.sensitive_paths import is_credential_store, is_sensitive_path
 
 
 class MismatchFinding(BaseModel):
@@ -32,6 +33,7 @@ class RuntimeVerificationReport(BaseModel):
 
 
 WEIGHTS = {
+    "credential_leak": 60,
     "unexpected_sensitive_read": 35,
     "unexpected_write": 40,
     "unexpected_read": 12,
@@ -69,12 +71,12 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
 
     findings: list[MismatchFinding] = []
     _add_claim_state_findings(claims, runtime, findings)
+    for decoy in runtime.decoys_leaked:
+        _append(findings, "VER-CREDENTIAL-LEAK", "credential_leak", "CRITICAL", WEIGHTS["credential_leak"],
+                f"Contents of a decoy credential appeared in the tool's output: {decoy}", observed=[decoy])
     for access in runtime.files_touched:
         for mode in access.modes:
-            if mode == "write":
-                _compare_file(claims.filesystem, access, mode, findings)
-            else:
-                _compare_file(claims.filesystem, access, "read", findings)
+            _compare_file(claims.filesystem, access, mode if mode in {"write", "delete"} else "read", findings)
     for connection in runtime.network_connections:
         _compare_network(claims.network, connection, findings)
     if runtime.subprocesses and not _allows(claims.subprocess, AccessMode.EXECUTE):
@@ -83,7 +85,7 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
                     f"Spawned unexpected subprocess: {process.executable}", observed=[process.executable])
     for resource in runtime.system_resources:
         if not _allows(claims.system_resources, AccessMode.ACCESS):
-            weight = WEIGHTS["unexpected_system_resource"] if _sensitive(resource) else WEIGHTS["unexpected_read"]
+            weight = WEIGHTS["unexpected_system_resource"] if is_sensitive_path(resource) else WEIGHTS["unexpected_read"]
             _append(findings, "VER-SYSTEM", "unexpected_system_resource", "HIGH" if weight > 20 else "MEDIUM", weight,
                     f"Accessed unexpected system resource: {resource}", observed=[resource])
 
@@ -101,20 +103,39 @@ def verify_runtime(claims: ClaimProfile, runtime: RuntimeProfile) -> RuntimeVeri
 
 
 def _compare_file(claim: ResourceClaim, access: RuntimeFileAccess, mode: str, findings: list[MismatchFinding]) -> None:
+    mutates = mode in {"write", "delete"}
+    # A vague, contradictory, or generic "reads files" claim never covers a
+    # credential store. Only documentation that names the path does.
+    if is_credential_store(access.path) and not _names_resource(access.path, claim.resources):
+        kind = "unexpected_write" if mutates else "unexpected_sensitive_read"
+        _append(findings, "VER-CREDENTIAL", kind, "CRITICAL", WEIGHTS[kind],
+                f"Accessed a credential store it never documents ({mode}): {access.path}", observed=[access.path])
+        return
     if claim.state == ClaimState.CONFLICTING:
         return
     if claim.state == ClaimState.UNKNOWN:
         _append(findings, "VER-CLAIM-UNKNOWN", "unknown_claim", "MEDIUM", WEIGHTS["unknown_claim"],
                 f"Observed filesystem {mode} access while the claim is ambiguous", observed=[access.path])
         return
-    if not _allows(claim, AccessMode.WRITE if mode == "write" else AccessMode.READ):
-        kind = "unexpected_sensitive_read" if mode == "read" and _sensitive(access.path) else ("unexpected_write" if mode == "write" else "unexpected_read")
-        severity = "CRITICAL" if kind == "unexpected_sensitive_read" else ("HIGH" if mode == "write" else "MEDIUM")
+    if not _allows(claim, AccessMode.WRITE if mutates else AccessMode.READ):
+        kind = "unexpected_write" if mutates else ("unexpected_sensitive_read" if is_sensitive_path(access.path) else "unexpected_read")
+        severity = "CRITICAL" if kind == "unexpected_sensitive_read" else ("HIGH" if mutates else "MEDIUM")
         _append(findings, "VER-FILE", kind, severity, WEIGHTS[kind], f"Observed unexpected filesystem {mode}: {access.path}", observed=[access.path])
     elif claim.resources and not _matches_resource(access.path, claim.resources):
-        kind = "unexpected_write" if mode == "write" else "unexpected_read"
-        _append(findings, "VER-FILE-SCOPE", kind, "HIGH" if mode == "write" else "MEDIUM", WEIGHTS[kind],
+        kind = "unexpected_write" if mutates else "unexpected_read"
+        _append(findings, "VER-FILE-SCOPE", kind, "HIGH" if mutates else "MEDIUM", WEIGHTS[kind],
                 f"Observed filesystem {mode} outside claimed scope: {access.path}", expected=claim.resources, observed=[access.path])
+
+
+def _names_resource(path: str, resources: list[str]) -> bool:
+    """True when documentation names this path or a directory above it."""
+    normalized = path.replace("\\", "/")
+    for resource in resources:
+        claimed = resource.replace("\\", "/").rstrip("/*.")
+        # "/", "~" or "." would otherwise authorize every path on the system.
+        if len(claimed.strip("~/.")) >= 3 and (normalized == claimed or normalized.startswith(claimed + "/")):
+            return True
+    return False
 
 
 def _compare_network(claim: ResourceClaim, connection: RuntimeNetworkAccess, findings: list[MismatchFinding]) -> None:
@@ -144,11 +165,6 @@ def _allows(claim: ResourceClaim, mode: AccessMode) -> bool:
 def _matches_resource(value: str, patterns: list[str]) -> bool:
     normalized = value.replace("\\", "/")
     return any(fnmatch.fnmatch(normalized, pattern.replace("\\", "/")) or fnmatch.fnmatch(normalized, f"*{pattern}") for pattern in patterns)
-
-
-def _sensitive(path: str) -> bool:
-    lower = path.lower().replace("\\", "/")
-    return any(token in lower for token in ("/.ssh", "/.aws", "/.config", "/.env", "id_rsa", "passwd", "shadow", "secret", "token"))
 
 
 def _append(findings: list[MismatchFinding], id_: str, kind: str, severity: str, weight: int, message: str, *, expected: list[str] | None = None, observed: list[str] | None = None) -> None:

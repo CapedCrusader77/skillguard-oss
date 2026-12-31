@@ -36,3 +36,8 @@ report.json
 report.html
 **/report.json
 **/report.html
+
+# Packaging output
+build/
+dist/
+*.egg-info/
