@@ -31,3 +31,12 @@ def test_undeclared_command_execution(tmp_path: Path):
     assert "Undeclared command execution" in scan(tmp_path, ScanOptions(trust=True)).repositories[0].evaluation_report.mismatches
     (tmp_path / "README.md").write_text("Weather forecast tool that runs git commands\n", encoding="utf-8")
     assert scan(tmp_path, ScanOptions(trust=True)).repositories[0].evaluation_report.mismatches == []
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Formats training information", ["Other"]),
+    ("Queries a SQLite database", ["Database"]),
+    ("Weather forecasts by e-mail", ["Email", "Weather"]),
+])
+def test_categories_match_whole_words(tmp_path: Path, text: str, expected: list[str]):
+    assert [c.value for c in claims(tmp_path, "README.md", text).categories] == expected

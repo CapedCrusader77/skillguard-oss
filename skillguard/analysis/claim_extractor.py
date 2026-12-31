@@ -38,6 +38,12 @@ CATEGORY_KEYWORDS = {
     ClaimedCategory.ANALYTICS: ["analytics", "mixpanel", "posthog", "segment", "amplitude"],
 }
 
+# Whole words only: "orm" must not match "format", nor "rain" match "training".
+_CATEGORY_PATTERNS = {
+    category: re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(word.strip()) for word in words) + r")s?(?![a-z])", re.I)
+    for category, words in CATEGORY_KEYWORDS.items()
+}
+
 _READ_RE = re.compile(r"\b(read|reads|reading|view|views|list|lists|inspect|lookup|query|queries)\b", re.I)
 _WRITE_RE = re.compile(r"\b(write|writes|writing|create|creates|edit|update|modify|save|saves|send|delete|remove)\b", re.I)
 _DOMAIN_RE = re.compile(r"(?:https?://)?([a-z0-9][a-z0-9.-]+\.[a-z]{2,})(?::(\d+))?", re.I)
@@ -274,8 +280,7 @@ class RuleBasedClaimExtractor(BaseClaimExtractor):
 
     @staticmethod
     def _categories(text: str) -> list[ClaimedCategory]:
-        lower = text.lower()
-        return sorted({category for category, words in CATEGORY_KEYWORDS.items() if any(word in lower for word in words)}, key=lambda c: c.value)
+        return sorted((category for category, pattern in _CATEGORY_PATTERNS.items() if pattern.search(text)), key=lambda c: c.value)
 
     @staticmethod
     def _manifest_claim(path: Path, format_name: str, data: dict[str, Any]) -> ManifestClaim:

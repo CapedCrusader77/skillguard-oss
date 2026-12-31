@@ -385,6 +385,35 @@ def scan_repository(
     )
 
 
+def report_for_findings(name: str, path: str, findings: list[Finding], base: Path, behavior: BehaviorProfile, project_type: str) -> RepositoryReport:
+    """Judge findings that do not come from scanning a project folder."""
+    _add_context(findings, base, name)
+    score, risk = evaluate_risk(findings)
+    trust = calculate_trust_score(findings, behavior=behavior)
+    # The explanations of a project's score do not apply to a settings file.
+    trust.reasons, trust.top_risks, trust.most_common_behaviors = [], [], []
+    reported = [f for f in findings if f.severity.upper() in REPORTED_SEVERITIES]
+    unread = sum(1 for f in findings if f.id == "COV001")
+    verdict = repository_verdict(trust.overall_score, risk, reported, coverage_incomplete=bool(unread))
+    trust.overall_score = score_for_verdict(trust.overall_score, verdict)
+    coverage = ScanCoverage(files_scanned=1, full_analysis=True)
+    return RepositoryReport(
+        name=name,
+        path=path,
+        relative_root=name,
+        score=score,
+        risk=risk,
+        trust_score=trust,
+        permission_footprint=PermissionFootprint(),
+        findings=sorted(reported, key=lambda f: (severity_rank(f.severity), f.line)),
+        observations=merge_observations((f for f in findings if f.severity.upper() not in REPORTED_SEVERITIES), name),
+        coverage=coverage,
+        project_type=project_type,
+        verdict=verdict,
+        verdict_reasons=_verdict_reasons(verdict, reported, None, None, unread, coverage),
+    )
+
+
 def _verdict_reasons(
     verdict: str,
     reported: list[Finding],

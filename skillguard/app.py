@@ -235,6 +235,54 @@ def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Optio
         return scan_discovered(discovery, options, events, target=shown, package=source.package)
 
 
+@app.command()
+def audit(
+    packages: bool = typer.Option(False, "--packages", help="Also download and scan the npm and PyPI packages of the configured servers"),
+    json_output: Optional[str] = typer.Option(None, "--json", metavar="PATH", help="Write a JSON report"),
+    html_output: Optional[str] = typer.Option(None, "--html", metavar="PATH", help="Write an HTML report"),
+    home: Optional[str] = typer.Option(None, "--home", metavar="PATH", help="Look in this home directory instead of yours"),
+):
+    """
+    Check the MCP servers and skills already installed on this computer.
+    """
+    from skillguard.audit import audit as run_audit
+
+    folder = Path(home).expanduser().resolve() if home else Path.home()
+    if not folder.is_dir():
+        _fail(f"Not a folder: {folder}")
+    print_header(console, "SKILLGUARD AUDIT", "Installed MCP servers and skills")
+    with console.status("[bold blue]Looking for AI apps...", spinner="dots") as status:
+        report, inventory = run_audit(
+            folder,
+            packages=packages,
+            progress=lambda message: status.update(f"[bold blue]{escape(message)}..."),
+            warning=lambda message: console.print(f"[yellow]Skipped:[/] {escape(message)}"),
+        )
+    if report is None:
+        console.print("No configured MCP servers or skills were found.")
+        return
+    # Written first, so that piping the output into a pager cannot lose it.
+    outputs = Outputs(json=json_output, html=html_output)
+    outputs.write(report)
+
+    if inventory.servers:
+        table = Table(box=box.ROUNDED, border_style="dim", title="Configured MCP servers", title_justify="left")
+        for heading in ("Server", "App", "Runs"):
+            table.add_column(heading, overflow="fold")
+        for server in inventory.servers:
+            runs = f"{server.package.registry}: {server.package.name} {server.package.version or '(newest version)'}" if server.package else server.remote or "a program on this computer"
+            table.add_row(escape(server.name), server.client, escape(runs))
+        console.print(table)
+        console.print()
+    print_report(console, report)
+    if not packages and any(server.package for server in inventory.servers):
+        console.print("[dim]Only the configuration was checked. Add --packages to also scan the code of these servers.[/dim]")
+    for line in outputs.written:
+        console.print(escape(line), soft_wrap=True)
+    if report.portfolio_summary.verdict == "DANGEROUS":
+        raise typer.Exit(code=1)
+
+
 # -------------------------------------------------------------------------- rules
 
 

@@ -67,11 +67,22 @@ class McpConfigAnalyzer(BaseAnalyzer):
             if data is None:
                 findings.append(make_finding("COV001", rel_path, 1, "Configuration file is not valid JSON, so it was not checked"))
                 continue
-            check = _ConfigCheck(rel_path, text, findings)
-            for name, server in _servers(data):
-                check.server(name, server)
-            check.settings(data)
+            findings.extend(_check(rel_path, text, data))
         return findings
+
+
+def check_config(path: Path, data: dict[str, Any]) -> List[Finding]:
+    """Check one configuration file that has already been parsed."""
+    return _check(path.name, path.read_text(encoding="utf-8", errors="ignore"), data)
+
+
+def _check(file: str, text: str, data: dict[str, Any]) -> List[Finding]:
+    findings: List[Finding] = []
+    check = _ConfigCheck(file, text, findings)
+    for name, server in configured_servers(data):
+        check.server(name, server)
+    check.settings(data)
+    return findings
 
 
 def parse_jsonc(text: str) -> dict[str, Any] | None:
@@ -85,7 +96,8 @@ def parse_jsonc(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _servers(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+def configured_servers(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every MCP server in a configuration, whichever client wrote it."""
     containers = [data, data.get("mcp") if isinstance(data.get("mcp"), dict) else {}]
     if isinstance(data.get("projects"), dict):
         containers += [project for project in data["projects"].values() if isinstance(project, dict)]
