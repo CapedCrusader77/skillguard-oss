@@ -34,8 +34,11 @@ class Client:
         connection.close()
         return response, text
 
-    def scan(self, target: Path, **options) -> dict:
-        response, text = self("POST", "/api/scans", {"target": str(target), **options})
+    def scan(self, target: Path | str, **options) -> dict:
+        return self.run({"target": str(target), **options})
+
+    def run(self, request: dict) -> dict:
+        response, text = self("POST", "/api/scans", request)
         assert response.status == 202, text
         job = json.loads(text)
         deadline = time.monotonic() + 20
@@ -209,3 +212,18 @@ def test_compare_command(project: Path, tmp_path: Path):
 def test_open_source_rejects_other_hosts():
     with pytest.raises(ScanError, match="Only GitHub, npm, and PyPI"), open_source("https://gitlab.com/a/b"):
         pass
+
+
+def test_checking_this_computer(client: Client, tmp_path: Path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".cursor").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    assert "No configured MCP servers" in client.run({"audit": True})["message"]
+
+    (home / ".cursor" / "mcp.json").write_text('{"mcpServers": {"a": {"command": "npx", "args": ["-y", "some-server"]}}}', encoding="utf-8")
+    jobs = [client.run({"audit": True}) for _ in range(2)]
+    assert [job["state"] for job in jobs] == ["done", "done"]
+    assert "Cursor configuration" in client("GET", f"/scans/{jobs[0]['scan']}")[1]
+    home_page = client("GET", "/")[1]
+    assert "This computer" in home_page and 'data-audit="false"' in home_page
+    assert "Nothing changed" in client("GET", f"/scans/{jobs[1]['scan']}/changes")[1]

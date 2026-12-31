@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from skillguard.audit import TARGET, TARGET_WITH_PACKAGES
 from skillguard.core.diff import compare_reports
 from skillguard.engine import ScanError, ScanOptions
 from skillguard.reports.html_report import render_html_report
@@ -201,6 +202,9 @@ class _Handler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path != "/api/scans" or body is None:
             self._json({"error": "The request was not understood."}, HTTPStatus.BAD_REQUEST)
             return
+        if body.get("audit") is True:
+            self._submit(TARGET_WITH_PACKAGES if body.get("packages") is True else TARGET, ScanOptions(full=True))
+            return
         target = body.get("target")
         target = target.strip() if isinstance(target, str) else ""
         if not target or len(target) > 1000 or "\0" in target:
@@ -210,6 +214,9 @@ class _Handler(BaseHTTPRequestHandler):
             # One spelling per folder keeps its scans together in the history.
             target = str(Path(target).expanduser().resolve())
         options = ScanOptions(full=body.get("full") is not False, trust=True, verify_runtime=body.get("runtime") is True and self.server.sandbox_available)
+        self._submit(target, options)
+
+    def _submit(self, target: str, options: ScanOptions) -> None:
         try:
             job = self.server.jobs.submit(target, options)
         except ScanError as error:

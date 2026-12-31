@@ -27,6 +27,9 @@ from skillguard.sources import open_source
 # State files such as ~/.claude.json also hold history and grow large.
 _CONFIG_LIMIT = 50 * 1024 * 1024
 
+TARGET = "Installed MCP servers and skills"
+TARGET_WITH_PACKAGES = "Installed MCP servers and skills, with their packages"
+
 
 @dataclass(frozen=True)
 class Client:
@@ -191,6 +194,7 @@ def audit(
             report = scan(path, options, name=path.name, target=shown(path))
         except ScanError as error:
             warning(f"{path.name}: {error}")
+            results.append(_not_checked(path.name, shown(path), f"skill in {client}", error))
             continue
         results += _labelled(report, f"skill in {client}")
         files += report.portfolio_summary.total_files
@@ -203,15 +207,22 @@ def audit(
                     report = scan(source.path, options, name=source.name, target=registry_name, package=source.package)
             except ScanError as error:
                 warning(f"{registry_name}: {error}")
+                results.append(_not_checked(registry_name, registry_name, "package", error))
                 continue
             results += _labelled(report, "package")
             files += report.portfolio_summary.total_files
 
     if not results:
         return None, inventory
-    combined = build_report(results, files, target="Installed MCP servers and skills")
+    combined = build_report(results, files, target=TARGET_WITH_PACKAGES if packages else TARGET)
     combined.metadata.kind = "audit"
     return combined, inventory
+
+
+def _not_checked(name: str, place: str, kind: str, error: ScanError) -> RepositoryReport:
+    """An item that nobody looked at must not disappear from the result."""
+    finding = make_finding("COV001", place, 1, f"This was not checked: {error}")
+    return report_for_findings(name, place, [finding], Path(), BehaviorProfile(), kind.capitalize())
 
 
 def _labelled(report: Report, kind: str) -> list[RepositoryReport]:

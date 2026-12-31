@@ -269,10 +269,21 @@ tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--ink); }
 .start .row .field { flex: 1; min-height: 3.25rem; font-size: 1.0625rem; padding-inline: 1rem; }
 .start .row .button { min-height: 3.25rem; padding-inline: 1.75rem; font-size: 1.0625rem; }
 .start .options { display: flex; flex-wrap: wrap; gap: 0.9rem 2.5rem; margin-top: 1.1rem; }
+.start .second { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.start .second > div { flex: 1 1 24rem; }
+.start .second h2 { font-size: 1.0625rem; }
+.start .second .check { margin-top: 0.75rem; }
+@media (min-width: 64rem) {
+  .start { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; column-gap: 3.5rem; align-items: start; }
+  .start .page-title { grid-column: 1 / -1; }
+  .start .second { grid-column: 2; grid-row: 2 / span 2; flex-direction: column; align-items: flex-start; padding: 0 0 0 2rem; border-top: 0; border-left: 1px solid var(--line); }
+  .start .second > div { flex: none; }
+  .start .progress { grid-column: 1; }
+}
 .check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.6rem; align-items: start; cursor: pointer; }
 .check input { width: 1.15rem; height: 1.15rem; margin: 0.2rem 0 0; accent-color: var(--ink); }
 .check.off { color: var(--muted); cursor: default; }
-.progress { margin-top: 1.25rem; padding: 0.8rem 1rem; background: var(--panel); border-radius: 0.4rem; font-weight: 600; overflow-wrap: anywhere; }
+.progress { max-width: 52rem; margin-top: 1.25rem; padding: 0.8rem 1rem; background: var(--panel); border-radius: 0.4rem; font-weight: 600; overflow-wrap: anywhere; }
 .progress.running::before { content: ""; display: inline-block; width: 0.85em; height: 0.85em; margin-right: 0.6em; vertical-align: -0.08em; border: 2.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: turn 0.9s linear infinite; }
 .progress.failed { color: var(--critical); }
 @keyframes turn { to { transform: rotate(1turn); } }

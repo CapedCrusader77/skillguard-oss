@@ -6,7 +6,9 @@ import queue
 import secrets
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from skillguard.audit import TARGET, TARGET_WITH_PACKAGES, audit
 from skillguard.engine import ScanError, ScanEvents, ScanOptions, scan
 from skillguard.sources import open_source
 from skillguard.web.store import ScanStore
@@ -72,6 +74,12 @@ class JobRunner:
                 self._queue.task_done()
 
     def _scan(self, job: Job) -> str:
+        if job.target in {TARGET, TARGET_WITH_PACKAGES}:
+            report, _ = audit(Path.home(), packages=job.target == TARGET_WITH_PACKAGES, progress=lambda message: setattr(job, "message", message))
+            if report is None:
+                raise ScanError("No configured MCP servers or skills were found on this computer.")
+            return self.store.save(report)
+
         def progress(name: str, index: int, total: int) -> None:
             job.message = f"Scanning {name}" + (f" ({index} of {total})" if total > 1 else "")
 

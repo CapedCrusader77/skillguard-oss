@@ -21,7 +21,7 @@
     progress.classList.toggle("failed", failed);
   };
   const busy = (on) => {
-    for (const button of document.querySelectorAll("#scan-form button, [data-rescan]")) button.disabled = on;
+    for (const button of document.querySelectorAll("#scan-form button, #audit-form button, [data-rescan]")) button.disabled = on;
     progress?.classList.toggle("running", on);
   };
 
@@ -48,9 +48,20 @@
     run({ target: form.target.value, full: form.full.checked, runtime: form.runtime.checked });
   });
 
+  const audit = document.getElementById("audit-form");
+  audit?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run({ audit: true, packages: audit.packages.checked });
+  });
+
   document.addEventListener("click", async (event) => {
     const again = event.target.closest("[data-rescan]");
     if (again) {
+      if (again.dataset.audit) {
+        audit?.scrollIntoView({ block: "center" });
+        run({ audit: true, packages: again.dataset.audit === "true" });
+        return;
+      }
       if (form) { form.target.value = again.dataset.rescan; form.scrollIntoView({ block: "center" }); }
       run({ target: again.dataset.rescan, full: again.dataset.full === "true", runtime: again.dataset.runtime === "true" });
       return;

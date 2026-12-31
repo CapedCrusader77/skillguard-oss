@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import PurePath
 
+from skillguard.audit import TARGET_WITH_PACKAGES
 from skillguard.core.diff import ReportDiff
 from skillguard.core.registries import parse_package
 from skillguard.core.rules import CATEGORY_LABELS, RULES, get_rule, severity_rank
@@ -81,7 +82,11 @@ def home_page(entries: list[ScanEntry], previous: dict[str, ScanEntry | None], t
         '<button class="button primary" type="submit">Scan</button></div>'
         '<div class="options"><label class="check"><input type="checkbox" name="full" checked> <span>Dependencies, secrets, containers, and workflows<br>'
         f'<span class="muted small">Recommended. Turn off to check only code and agent instructions.</span></span></label>{sandbox_option}</div>'
-        '<p id="progress" class="progress" role="status" hidden></p></form></section>'
+        '</form><p id="progress" class="progress" role="status" hidden></p>'
+        '<form id="audit-form" class="second"><div><h2>Already using some?</h2>'
+        '<p class="muted">Checks the MCP servers and skills set up in Claude, Cursor, VS Code, Codex, Gemini, and other apps on this computer.</p>'
+        '<label class="check"><input type="checkbox" name="packages"> <span>Also download and check the packages they run</span></label></div>'
+        '<button class="button" type="submit">Check this computer</button></form></section>'
     )
     if entries:
         rows = "".join(_entry(entry, previous.get(entry.id)) for entry in entries)
@@ -99,16 +104,22 @@ def home_page(entries: list[ScanEntry], previous: dict[str, ScanEntry | None], t
 
 
 def _entry(entry: ScanEntry, previous: ScanEntry | None) -> str:
-    if entry.target.startswith("https://github.com/"):
+    again = f'data-rescan="{e(entry.target)}" data-full="{str(entry.full).lower()}" data-runtime="{str(entry.runtime).lower()}"'
+    kind = [label for active, label in ((entry.full, "full"), (entry.runtime, "sandboxed run")) if active] or ["code only"]
+    if entry.audit:
+        shown, place = "This computer", "Installed MCP servers and skills"
+        packages = entry.target == TARGET_WITH_PACKAGES
+        kind = [plural(entry.repositories, "item") + (", with packages" if packages else "")]
+        again = f'data-rescan data-audit="{str(packages).lower()}"'
+    elif entry.target.startswith("https://github.com/"):
         shown, place = entry.target.removeprefix("https://github.com/"), "GitHub"
     elif package := parse_package(entry.target):
         shown, place = package.name + (f" {package.version}" if package.version else ""), {"npm": "npm", "pypi": "PyPI"}[package.registry]
     else:
         path = PurePath(entry.target)
         shown, place = path.name or entry.target, str(path.parent)
-    kind = [label for active, label in ((entry.full, "full"), (entry.runtime, "sandboxed run")) if active] or ["code only"]
-    if entry.repositories > 1:
-        kind.append(f"{entry.repositories} repositories")
+    if entry.repositories > 1 and not entry.audit:
+        kind.append(plural(entry.repositories, "project"))
     compare = f'<a class="button quiet" href="/scans/{entry.id}/changes">Changes</a>' if previous else ""
     return (
         f'<tr><td><a class="project" href="/scans/{entry.id}">{e(shown)}</a><br><span class="muted small">{e(place)}<br>{e(", ".join(kind).capitalize())}</span></td>'
@@ -117,8 +128,7 @@ def _entry(entry: ScanEntry, previous: ScanEntry | None) -> str:
         f'<span><b class="num">{entry.trust}</b> {_change(entry, previous)}</span></div></td>'
         f'<td data-label="Critical" class="number">{entry.critical}</td><td data-label="High" class="number">{entry.high}</td>'
         f'<td data-label="Scanned">{_when(entry.created)}</td>'
-        f'<td class="actions">{compare}<button class="button quiet" type="button" data-rescan="{e(entry.target)}" data-full="{str(entry.full).lower()}" '
-        f'data-runtime="{str(entry.runtime).lower()}">Scan again</button>'
+        f'<td class="actions">{compare}<button class="button quiet" type="button" {again}>Scan again</button>'
         f'<button class="button quiet" type="button" data-delete="{entry.id}">Delete</button></td></tr>'
     )
 

@@ -96,9 +96,11 @@ def test_packages_are_only_downloaded_on_request(home: Path, monkeypatch):
     audit(home, platform="linux")
     assert opened == []
     warnings = []
-    audit(home, packages=True, platform="linux", warning=warnings.append)
+    report, _ = audit(home, packages=True, platform="linux", warning=warnings.append)
     assert opened == ["npm:@scope/github@1.0.0", "pypi:mcp-server-time"]
     assert len(warnings) == 2
+    unchecked = next(r for r in report.repositories if r.name == "pypi:mcp-server-time")
+    assert unchecked.verdict == "REVIEW RECOMMENDED" and "offline" in unchecked.observations[0].message
 
 
 def test_audit_command(home: Path, tmp_path: Path):

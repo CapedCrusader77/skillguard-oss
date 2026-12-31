@@ -38,6 +38,7 @@ class ScanEntry:
     repositories: int
     full: bool
     runtime: bool
+    audit: bool = False
 
 
 class ScanStore:
@@ -111,4 +112,5 @@ def _summarize(scan_id: str, report: Report) -> ScanEntry:
         repositories=len(report.repositories),
         full=any(r.coverage and r.coverage.full_analysis for r in report.repositories),
         runtime=any(r.runtime_verification for r in report.repositories),
+        audit=bool(report.metadata and report.metadata.kind == "audit"),
     )
