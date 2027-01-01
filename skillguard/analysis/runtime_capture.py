@@ -169,6 +169,12 @@ class RuntimeCapture:
             except OSError as exc:
                 return RuntimeProfile(target=str(target), status="could_not_execute", error=f"Could not stage sandbox workspace: {exc}")
 
+            # The copy keeps symlinks, and this process is not in the sandbox. A
+            # link at a place we write to would lead to a file of the user.
+            for name in (".deps", REQUIREMENTS_FILE, EXAMPLE_FILE, ".npmrc", "package-lock.json", "npm-shrinkwrap.json"):
+                self._remove(sandbox_root / name)
+            self._write_new(sandbox_root / EXAMPLE_FILE, "An example file.\n")
+
             # Ensure workspace directory permissions for dropped privileges (uid 65534)
             for dirpath, _, filenames in os.walk(workspace_dir):
                 self._open_up(dirpath, 0o777)
@@ -178,10 +184,6 @@ class RuntimeCapture:
             # Pre-execution: sandboxed dependency installation
             setup_error = self._install_dependencies(bwrap, sandbox_root, plan)
             payload = json.dumps(input_payload) + "\n" if input_payload is not None else None
-            example = sandbox_root / EXAMPLE_FILE
-            if not example.exists():
-                example.write_text("An example file.\n", encoding="utf-8")
-                self._open_up(str(example), 0o666)
 
             def start(arguments: list[str]) -> RuntimeProfile:
                 started = replace(plan, command=[*plan.command, *arguments])
@@ -208,6 +210,20 @@ class RuntimeCapture:
             if setup_error and profile.status == "dependency_missing":
                 profile.error = f"{profile.error}. {setup_error}"
             return profile
+
+    @staticmethod
+    def _remove(path: Path) -> None:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _write_new(path: Path, text: str) -> None:
+        """Create a file, and fail rather than follow or replace anything."""
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
 
     @staticmethod
     def _came_with_it(access: RuntimeFileAccess, source: Path) -> bool:
@@ -418,9 +434,11 @@ class RuntimeCapture:
         notes = []
         if plan.project:
             packages = sandbox_root / ".deps"
-            packages.mkdir(parents=True, exist_ok=True)
+            packages.mkdir()
             cls._open_up(str(packages), 0o777)
-            (sandbox_root / REQUIREMENTS_FILE).write_text("".join(f"{line}\n" for line in plan.project.requirements), encoding="utf-8")
+            cls._write_new(sandbox_root / REQUIREMENTS_FILE, "".join(f"{line}\n" for line in plan.project.requirements))
+            if plan.project.name:
+                cls._announce(plan.project, packages)
             if plan.project.skipped:
                 notes.append(f"Not installed, because only packages from PyPI are: {', '.join(plan.project.skipped[:5])}")
 
@@ -454,8 +472,6 @@ class RuntimeCapture:
                 if "from versions: none" in reason or "No matching distribution" in reason:
                     reason += ". Packages without a wheel are not built here, because that would run their code with network access"
                 return f"{action} failed: {reason[:400]}"
-        if plan.project and plan.project.name:
-            cls._announce(plan.project, packages)
         return ". ".join(notes) or None
 
     @staticmethod

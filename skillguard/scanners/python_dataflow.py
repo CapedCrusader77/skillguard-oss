@@ -72,6 +72,8 @@ _TOOL_METHODS = {"_run", "_arun", "run", "forward", "execute", "__call__"}
 _SCALAR_ANNOTATIONS = {"int", "float", "bool", "Context", "date", "datetime", "UUID"}
 
 _MAX_DEPTH = 5
+# Methods that share a name are all followed, up to this many.
+_MAX_NAMESAKES = 8
 
 
 class _Resolver(BaseDetector):
@@ -93,6 +95,7 @@ class _Scope:
     def __init__(self, labels: dict[str, frozenset[str]] | None = None, guarded: bool = False):
         self.labels: dict[str, frozenset[str]] = dict(labels or {})
         self.paths: dict[str, str] = {}
+        self.lists: dict[str, ast.List | ast.Tuple] = {}
         self.returns: set[str] = set()
         self.guarded = guarded
 
@@ -105,45 +108,47 @@ class DataFlowAnalyzer:
         self.tree = tree
         self.file = file
         self.resolve = _Resolver(tree)
-        self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
-            node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
+        # A name can be defined more than once: every tool class has a "_run".
+        self.functions: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.functions.setdefault(node.name, []).append(node)
         self.module_scope = _Scope()
         self.docstrings = _docstring_nodes(tree)
         self.findings: dict[tuple[str, int], Finding] = {}
-        self._memo: dict[tuple[str, tuple], frozenset[str]] = {}
+        self._memo: dict[tuple[int, tuple], frozenset[str]] = {}
         self._depth = 0
 
     def run(self) -> list[Finding]:
         self._block(self.tree.body, self.module_scope)
         tools = self._tool_functions()
-        for name, function in self.functions.items():
-            tainted = tools.get(name, _EMPTY)
+        for function in (function for functions in self.functions.values() for function in functions):
+            tainted = tools.get(id(function), _EMPTY)
             self._function(function, {argument: frozenset({PARAM}) for argument in tainted})
         self._credential_references()
         return list(self.findings.values())
 
     # ------------------------------------------------------------- discovery
 
-    def _tool_functions(self) -> dict[str, frozenset[str]]:
-        """Functions an agent can call, with the arguments it controls."""
-        tools: dict[str, frozenset[str]] = {}
+    def _tool_functions(self) -> dict[int, frozenset[str]]:
+        """Functions an agent can call, by identity, with the arguments it controls."""
+        tools: dict[int, frozenset[str]] = {}
         for node in ast.walk(self.tree):
             if isinstance(node, ast.ClassDef):
                 bases = {self.resolve(base).rpartition(".")[2] for base in node.bases}
                 if bases & _TOOL_BASES:
                     for item in node.body:
                         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in _TOOL_METHODS:
-                            tools[item.name] = self._text_arguments(item)
+                            tools[id(item)] = self._text_arguments(item)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for decorator in node.decorator_list:
                     target = decorator.func if isinstance(decorator, ast.Call) else decorator
                     if self.resolve(target).rpartition(".")[2] in _TOOL_DECORATORS:
-                        tools[node.name] = self._text_arguments(node)
+                        tools[id(node)] = self._text_arguments(node)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_tool":
                 for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
-                    if isinstance(argument, ast.Name) and argument.id in self.functions:
-                        tools[argument.id] = self._text_arguments(self.functions[argument.id])
+                    if isinstance(argument, ast.Name):
+                        tools.update({id(function): self._text_arguments(function) for function in self.functions.get(argument.id, ())})
         return tools
 
     def _text_arguments(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
@@ -160,7 +165,7 @@ class DataFlowAnalyzer:
     # ------------------------------------------------------------ statements
 
     def _function(self, function: ast.FunctionDef | ast.AsyncFunctionDef, arguments: dict[str, frozenset[str]]) -> frozenset[str]:
-        key = (function.name, tuple(sorted((name, tuple(sorted(labels))) for name, labels in arguments.items() if labels)))
+        key = (id(function), tuple(sorted((name, tuple(sorted(labels))) for name, labels in arguments.items() if labels)))
         if key in self._memo:
             return self._memo[key]
         if self._depth >= _MAX_DEPTH:
@@ -170,7 +175,7 @@ class DataFlowAnalyzer:
         self._depth += 1
         try:
             scope = _Scope({**self.module_scope.labels, **arguments}, guarded=_has_path_guard(function))
-            scope.paths = dict(self.module_scope.paths)
+            scope.paths, scope.lists = dict(self.module_scope.paths), dict(self.module_scope.lists)
             for argument in arguments:
                 scope.paths.pop(argument, None)
             # A second pass lets values assigned late in a loop reach its start.
@@ -228,6 +233,10 @@ class DataFlowAnalyzer:
     def _bind(self, target: ast.expr, labels: frozenset[str], scope: _Scope, value: ast.expr | None) -> None:
         if isinstance(target, ast.Name):
             scope.labels[target.id] = labels
+            if isinstance(value, (ast.List, ast.Tuple)):
+                scope.lists[target.id] = value
+            else:
+                scope.lists.pop(target.id, None)
             path = self._path_text(value, scope) if value is not None else ""
             if path:
                 scope.paths[target.id] = path
@@ -349,11 +358,11 @@ class DataFlowAnalyzer:
         if self._reads_credential(node, name, scope):
             return (everything & _VALUE_LABELS) | {CREDENTIAL}
 
-        function = self.functions.get(name.rpartition(".")[2]) if name.count(".") <= 1 else None
+        functions = self.functions.get(name.rpartition(".")[2], [])[:_MAX_NAMESAKES] if name.count(".") <= 1 else []
         if _VALIDATOR_NAME.search(name.rpartition(".")[2]):
             return everything & frozenset({ENVIRONMENT, CREDENTIAL})
-        if function is not None:
-            return self._local_call(node, function, positional, keywords)
+        if functions:
+            return frozenset().union(*(self._local_call(node, function, positional, keywords) for function in functions))
         if method == "format" and isinstance(node.func.value, ast.Constant):
             template = str(node.func.value.value)
             values = everything & _VALUE_LABELS
@@ -383,8 +392,9 @@ class DataFlowAnalyzer:
             interpreted = positional[0] if positional else _EMPTY
         elif name in SHELL_CALLS or (name in COMMAND_CALLS and uses_shell(node)):
             interpreted = positional[0] if positional else keywords.get("args", keywords.get("cmd", _EMPTY))
-        elif name in COMMAND_CALLS and node.args:
-            interpreted = self._program_labels(node.args, positional, scope)
+        elif name in COMMAND_CALLS:
+            arguments = node.args or [keyword.value for keyword in node.keywords if keyword.arg == "args"]
+            interpreted = self._program_labels(arguments, scope) if arguments else _EMPTY
         elif name in {"pickle.loads", "dill.loads", "cloudpickle.loads"} and positional and REMOTE in positional[0]:
             self._report("EXE004", node, "Downloaded data is deserialized with a loader that can run code")
         if interpreted & {DECODED, REMOTE}:
@@ -393,17 +403,25 @@ class DataFlowAnalyzer:
         if interpreted & {PARAM, TAIL}:
             self._report("TNT002", node, f"A tool argument reaches {name}, which interprets it as a command or code")
 
-    def _program_labels(self, args: list[ast.expr], positional: list[frozenset[str]], scope: _Scope) -> frozenset[str]:
+    def _program_labels(self, args: list[ast.expr], scope: _Scope) -> frozenset[str]:
         """Labels of the program itself, or of the script given to ``sh -c``."""
         command = args[0]
-        if not isinstance(command, (ast.List, ast.Tuple)) or not command.elts:
-            # create_subprocess_exec(program, *args) and a bare string.
-            return positional[0] if isinstance(command, (ast.JoinedStr, ast.Constant)) or len(args) > 1 else _EMPTY
-        first = command.elts[0]
+        if isinstance(command, ast.Name):
+            command = scope.lists.get(command.id, command)
+        if isinstance(command, (ast.List, ast.Tuple)):
+            words = command.elts
+        elif len(args) > 1:
+            words = args  # create_subprocess_exec(program, *args)
+        else:
+            # A bare string names a program. What a variable holds is unknown.
+            return self._labels(command, scope) if isinstance(command, (ast.JoinedStr, ast.Constant)) else _EMPTY
+        if not words:
+            return _EMPTY
+        first = words[0]
         program = str(first.value).rpartition("/")[2] if isinstance(first, ast.Constant) else ""
         if program in {"sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh", "python", "python3", "node"}:
             flagged = False
-            for element in command.elts[1:]:
+            for element in words[1:]:
                 if flagged:
                     return self._labels(element, scope)
                 flagged = isinstance(element, ast.Constant) and str(element.value).lower() in {"-c", "/c", "-command", "-e"}
