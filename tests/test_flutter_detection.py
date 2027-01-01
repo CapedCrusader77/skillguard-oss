@@ -10,17 +10,17 @@ Verifies that:
 - Mixed Flutter + Python/JS portfolios are handled correctly
 """
 from pathlib import Path
-import pytest
+
 from typer.testing import CliRunner
 
+from skillguard.app import app
 from skillguard.core.repository_discovery import (
+    FLUTTER_STRUCTURAL_DIRS,
     detect_flutter_roots,
     discover_files,
     get_scan_targets,
     group_files_by_repository,
-    FLUTTER_STRUCTURAL_DIRS,
 )
-from skillguard.app import app
 
 runner = CliRunner()
 
@@ -104,7 +104,7 @@ def test_flutter_structural_dirs_contains_expected():
 
 def test_discover_files_returns_flutter_roots(tmp_path):
     proj = make_flutter_project(tmp_path, "gamemetrics")
-    files, git_repos, flutter_roots = discover_files(tmp_path)
+    files, _, flutter_roots = discover_files(tmp_path)
     assert proj in flutter_roots
     # Should have discovered the Dart file
     assert any(f.suffix == ".dart" for f in files)
@@ -112,7 +112,7 @@ def test_discover_files_returns_flutter_roots(tmp_path):
 
 def test_discover_files_no_flutter_returns_empty_set(tmp_path):
     (tmp_path / "server.py").write_text("import os", encoding="utf-8")
-    files, git_repos, flutter_roots = discover_files(tmp_path)
+    _, _, flutter_roots = discover_files(tmp_path)
     assert len(flutter_roots) == 0
 
 
@@ -260,7 +260,7 @@ class TestCLIFlutterDetection:
         )
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Found 1 repositories" in result.stdout
+        assert "1 project (" in result.stdout
 
     def test_flutter_project_shows_correct_dart_count(self, tmp_path):
         make_flutter_project(
@@ -273,8 +273,8 @@ class TestCLIFlutterDetection:
         )
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Dart: 3" in result.stdout
-        assert "Found 3 source files" in result.stdout
+        assert "3 Dart" in result.stdout
+        assert "3 source files" in result.stdout
 
     def test_flutter_repo_name_is_project_dir(self, tmp_path):
         make_flutter_project(tmp_path, "gamemetrics")
@@ -289,12 +289,8 @@ class TestCLIFlutterDetection:
         )
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        # The structural dirs should NOT appear as separate repos in the output
-        for structural in ("lib", "ios", "android", "test"):
-            # They might appear in file paths, but not as repo headers
-            # We check that repo count is correct
-            pass
-        assert "Found 1 repositories" in result.stdout
+        # lib, ios, android, and test belong to the app; they are not projects.
+        assert "1 project (" in result.stdout
 
     def test_two_flutter_projects_shows_2_repos(self, tmp_path):
         make_flutter_project(tmp_path, "app_alpha",
@@ -303,7 +299,7 @@ class TestCLIFlutterDetection:
             dart_files={"lib/main.dart": "void main() {}"})
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Found 2 repositories" in result.stdout
+        assert "2 projects," in result.stdout
 
     def test_flutter_and_python_portfolio(self, tmp_path):
         make_flutter_project(tmp_path, "mobile",
@@ -314,4 +310,4 @@ class TestCLIFlutterDetection:
         (backend / "server.dart").write_text("void main() {}", encoding="utf-8")
         result = runner.invoke(app, ["scan", str(tmp_path)])
         assert result.exit_code == 0
-        assert "Found 2 repositories" in result.stdout
+        assert "2 projects," in result.stdout

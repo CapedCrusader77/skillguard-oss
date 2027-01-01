@@ -1,11 +1,11 @@
 from pathlib import Path
-import pytest
 
 from skillguard.analyzers.dependency_analyzer import DependencyAnalyzer
 from skillguard.analyzers.dockerfile_analyzer import DockerfileAnalyzer
 from skillguard.analyzers.github_actions_analyzer import GithubActionsAnalyzer
-from skillguard.analyzers.secret_analyzer import SecretAnalyzer
 from skillguard.analyzers.network_destination_analyzer import NetworkDestinationAnalyzer
+from skillguard.analyzers.secret_analyzer import SecretAnalyzer
+
 
 def test_dependency_analyzer(tmp_path: Path):
     # Setup mock requirements.txt
@@ -25,11 +25,13 @@ requests>=2.0.0
     # 1. Typosquat: requestss (DEP001)
     # 2. Duplicate: requests (DEP002)
     # 3. Excessive permission: pycurl (DEP003)
-    assert len(findings) == 3
+    # 4. One summary for the ranges that are not pinned (DEP004)
+    assert len(findings) == 4
     ids = {f.id for f in findings}
     assert "DEP001" in ids
     assert "DEP002" in ids
     assert "DEP003" in ids
+    assert "DEP004" in ids
 
 def test_dependency_package_json(tmp_path: Path):
     # Setup mock package.json
@@ -156,7 +158,7 @@ urllib.request.urlopen("http://api.github.com/users")
     for f in findings:
         assert f.id == "NET201"
         assert f.severity == "LOW"
-    
+
     domains = {f.message.split(": ")[1] for f in findings}
     assert "evil-destination.com" in domains
     assert "api.github.com" in domains

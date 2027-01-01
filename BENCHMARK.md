@@ -13,9 +13,9 @@ skillguard benchmark-runtime benchmark_mcp_servers.txt --output benchmark_result
 ```
 
 The command shallow-clones each repository into a temporary directory, extracts
-claims, selects a Python entrypoint when one exists, executes only inside the
-fail-closed sandbox, and writes structured status/results for every URL. A
-repository that cannot be cloned, has no Python entrypoint, times out, crashes,
+claims, selects a Python or Node.js entrypoint when one exists, executes only
+inside the fail-closed sandbox, and writes structured status/results for every
+URL. A repository that cannot be cloned, has no entrypoint, times out, crashes,
 or runs on a host without the sandbox tools is recorded as a non-pass status.
 
 ## Interpretation
@@ -34,6 +34,10 @@ The benchmark runner does not submit issues, contact maintainers, or publish
 findings automatically.
 
 ## Recorded run
+
+> These results were recorded with version 0.1. Since then the sandbox has learned to start Node.js projects, and a
+> defect that kept dependencies from being installed as root was fixed. Some of the incomplete runs below may now
+> complete, but the full benchmark has not been repeated yet.
 
 The checked-in [benchmark_results.json](benchmark_results.json) reflects the real sandbox-verified run executed on an Ubuntu Linux CI runner with bubblewrap namespace isolation and strace syscall capture:
 

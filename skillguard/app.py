@@ -1,32 +1,43 @@
+"""Command-line interface. Scanning itself lives in :mod:`skillguard.engine`."""
+
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Dict, Set
+
 import typer
 from rich.console import Console
-from rich.panel import Panel
+from rich.markup import escape
+from rich.padding import Padding
 from rich.table import Table
-from rich import box
-from rich.align import Align
 
 from skillguard import __version__
-from skillguard.core import (
-    get_scan_targets, evaluate_risk, calculate_trust_score, group_files_by_repository, TrustScoreReport
-)
-from skillguard.scanners import scan_file, JavaScriptScanner, TypeScriptScanner, DartScanner
-from skillguard.analyzers import analyzer_registry
-from skillguard.analysis import (
-    RuleBasedClaimExtractor, BehaviorAnalyzer, TrustEvaluator,
-    ProjectProfiler, ProjectType, Capability, BehaviorProfile,
-    RuntimeCapture, verify_runtime as compare_runtime_claims
-)
-from skillguard.models.finding import Finding
-from skillguard.models.report import (
-    Report, PermissionLevel, PermissionFootprint, ExecutiveSummary,
-    RepositoryReport, PortfolioSummary
-)
-from skillguard.models.risk import RiskLevel, get_risk_level
-from skillguard.reports import write_report_json, write_html_report
 from skillguard.analysis.benchmark_runtime import run_runtime_benchmark
+from skillguard.core.baseline import BaselineError, load_baseline, write_baseline
+from skillguard.core.config import FAIL_ON_CHOICES, ConfigError, ScanConfig, load_config
+from skillguard.core.diff import compare_reports
+from skillguard.core.rules import CATEGORY_LABELS, RULES, get_rule, severity_rank
+from skillguard.core.verdict import VERDICTS
+from skillguard.engine import (
+    Discovery,
+    ScanError,
+    ScanEvents,
+    ScanOptions,
+    aggregate_findings,
+    discover,
+    max_level,
+    scan_discovered,
+)
+from skillguard.engine import (
+    scan as run_scan,
+)
+from skillguard.models.report import Report, RepositoryReport
+from skillguard.reports import write_html_report, write_report_json
+from skillguard.reports.console_report import counted, print_discovery, print_header, print_report, severity_style, verdict_style
+from skillguard.reports.markdown_report import write_markdown_report
+from skillguard.reports.sarif_report import write_sarif_report
+from skillguard.sources import Source, open_source
+
+__all__ = ["aggregate_findings", "app", "max_level"]
 
 # Initialize Rich console
 console = Console()
@@ -34,829 +45,289 @@ console = Console()
 app = typer.Typer(
     name="skillguard",
     help="SkillGuard: Trust but Verify for AI Agent Skills, MCP Servers, and Plugins.",
-    add_completion=False
+    add_completion=False,
+    no_args_is_help=True,
 )
+
 
 @app.command()
 def version():
     """
     Print the version of SkillGuard.
     """
-    console.print(f"[bold cyan]SkillGuard[/bold cyan] version [bold white]{__version__}[/bold white]")
+    console.print(f"SkillGuard {__version__}", highlight=False)
 
-def get_risk_style(level: RiskLevel) -> str:
-    """Returns the rich style associated with the risk level."""
-    if level == RiskLevel.LOW:
-        return "bold green"
-    elif level == RiskLevel.MEDIUM:
-        return "bold yellow"
-    elif level == RiskLevel.HIGH:
-        return "bold red"
-    elif level == RiskLevel.CRITICAL:
-        return "bold white on red"
-    return "white"
 
-def get_confidence_style(conf: str) -> str:
-    """Returns the rich style associated with the confidence level."""
-    conf = conf.upper()
-    if conf == "HIGH":
-        return "bold red"
-    elif conf == "MEDIUM":
-        return "bold yellow"
-    return "bold green"
+# --------------------------------------------------------------------------- scan
 
-def get_verdict_style(verdict: str) -> str:
-    """Returns the rich style associated with the verdict level."""
-    verdict = verdict.upper()
-    if verdict == "DANGEROUS":
-        return "bold white on red"
-    elif verdict == "HIGH RISK":
-        return "bold red"
-    elif verdict == "REVIEW RECOMMENDED":
-        return "bold yellow"
-    elif verdict == "SAFE":
-        return "bold green"
-    return "white"
 
-def get_verdict_border_style(verdict: str) -> str:
-    """Returns the rich border style associated with the verdict level."""
-    verdict = verdict.upper()
-    if verdict == "DANGEROUS" or verdict == "HIGH RISK":
-        return "red"
-    elif verdict == "REVIEW RECOMMENDED":
-        return "yellow"
-    elif verdict == "SAFE":
-        return "green"
-    return "white"
+@dataclass
+class Outputs:
+    """Where to write each report format; None means not requested."""
 
-def max_level(levels: List[PermissionLevel]) -> PermissionLevel:
-    """Returns the maximum permission level from a list."""
-    for lvl in [PermissionLevel.HIGH, PermissionLevel.MEDIUM, PermissionLevel.LOW]:
-        if lvl in levels:
-            return lvl
-    return PermissionLevel.NONE
+    json: str | None = None
+    html: str | None = None
+    sarif: str | None = None
+    markdown: str | None = None
+    new_baseline: str | None = None
+    written: list[str] = field(default_factory=list)
 
-def aggregate_findings(findings: List[Finding]) -> List[Finding]:
-    """
-    Aggregate duplicate findings in the same file and ID:
-    e.g. 14 fetch calls in the same file become a single finding with (14 occurrences) message.
-    """
-    grouped = {}
-    for f in findings:
-        key = (f.id, f.file)
-        if key not in grouped:
-            grouped[key] = []
-        grouped[key].append(f)
-    
-    aggregated = []
-    for (fid, file), f_list in grouped.items():
-        first = f_list[0]
-        count = len(f_list)
-        
-        if count > 1:
-            msg = f"{first.message} ({count} occurrences)"
-        else:
-            msg = first.message
-            
-        confidence = "HIGH"
-        if any(f.confidence == "HIGH" for f in f_list):
-            confidence = "HIGH"
-        elif any(f.confidence == "MEDIUM" for f in f_list):
-            confidence = "MEDIUM"
-        else:
-            confidence = "LOW"
-            
-        aggregated.append(
-            Finding(
-                id=fid,
-                severity=first.severity,
-                confidence=confidence,
-                category=first.category,
-                file=file,
-                line=first.line,
-                message=msg
-            )
+    def write(self, report: Report) -> None:
+        targets = (
+            ("JSON report", self.json, write_report_json),
+            ("HTML report", self.html, lambda r, p: write_html_report(r, r.trust_score, p)),
+            ("SARIF report", self.sarif, write_sarif_report),
+            ("Markdown report", self.markdown, write_markdown_report),
         )
-    return aggregated
+        for label, path, writer in targets:
+            if not path:
+                continue
+            try:
+                self.written.append(f"{label} saved to: {writer(report, path)}")
+            except OSError as error:
+                # A missing report file could be mistaken for a clean result by
+                # whatever reads it next, so this ends the run.
+                _fail(f"Could not write the {label}: {error}")
+        if self.new_baseline:
+            findings = [f for r in report.repositories for f in (*r.findings, *r.observations)]
+            count = write_baseline(Path(self.new_baseline), findings)
+            self.written.append(f"Baseline with {count} accepted findings saved to: {Path(self.new_baseline).resolve()}")
 
-from skillguard.core.github_scanner import (
-    is_github_url, clone_repository, cleanup_repository, get_repository_name,
-    GitHubScannerError
-)
-import tempfile
+
+def _fail(message: str) -> None:
+    console.print(f"[bold red]Error:[/] {escape(message)}")
+    raise typer.Exit(code=1)
+
 
 @app.command()
 def scan(
-    path: str = typer.Argument(
-        ...,
-        help="Path to the directory, file, or GitHub repository URL to scan",
-    ),
-    json_report: bool = typer.Option(
-        False,
-        "--json",
-        help="Generate JSON report"
-    ),
-    html_report: bool = typer.Option(
-        False,
-        "--html",
-        help="Generate HTML report"
-    ),
-    full: bool = typer.Option(
-        False,
-        "--full",
-        help="Run full analysis (includes AST scanners and all supply chain analyzers)"
-    ),
-    trust: bool = typer.Option(
-        False,
-        "--trust",
-        help="Evaluate claimed purpose vs observed behavior"
-    ),
-    ai: bool = typer.Option(
-        False,
-        "--ai",
-        help="Use AI to analyze whether observed behavior matches claimed purpose"
-    ),
+    path: str = typer.Argument(..., help="Folder, file, archive, GitHub URL, or package such as npm:some-mcp-server or pypi:some-mcp-server"),
+    json_report: bool = typer.Option(False, "--json", help="Generate JSON report", rich_help_panel="Reports"),
+    html_report: bool = typer.Option(False, "--html", help="Generate HTML report", rich_help_panel="Reports"),
+    full: bool = typer.Option(False, "--full", help="Also check dependencies, secrets, Dockerfiles, and CI workflows"),
+    trust: bool = typer.Option(False, "--trust", help="Evaluate claimed purpose vs observed behavior"),
+    ai: bool = typer.Option(False, "--ai", help="Use AI to analyze whether observed behavior matches claimed purpose"),
     verify_runtime: bool = typer.Option(
-        False,
-        "--verify-runtime",
-        help="Run the Python target in a Linux bubblewrap+strace sandbox and compare observed behavior with claims"
+        False, "--verify-runtime",
+        help="Run a Python or Node.js tool once in a Linux sandbox and compare what it does with what it says",
     ),
-    runtime_timeout: float = typer.Option(
-        10.0,
-        "--runtime-timeout",
-        min=0.1,
-        help="Maximum runtime verification duration in seconds"
+    runtime_timeout: float = typer.Option(10.0, "--runtime-timeout", min=0.1, help="Maximum runtime verification duration in seconds"),
+    output: str | None = typer.Option(None, "--output", "-o", metavar="PATH", help="Write the JSON report here [default: report.json]", rich_help_panel="Reports"),
+    html_output: str | None = typer.Option(None, "--html-output", metavar="PATH", help="Write the HTML report here [default: report.html]", rich_help_panel="Reports"),
+    sarif: str | None = typer.Option(None, "--sarif", metavar="PATH", help="Write a SARIF report for GitHub code scanning", rich_help_panel="Reports"),
+    markdown: str | None = typer.Option(None, "--markdown", metavar="PATH", help="Write a Markdown summary for pull requests", rich_help_panel="Reports"),
+    fail_on: str | None = typer.Option(
+        None, "--fail-on", metavar="LEVEL",
+        help=f"Exit with code 1 when a finding of this severity exists: {', '.join(FAIL_ON_CHOICES)} [default: dangerous]",
+        rich_help_panel="Gates",
     ),
-    output: str = typer.Option(
-        "report.json",
-        "--output",
-        "-o",
-        help="Path to save the JSON report if generated"
-    )
+    min_trust: int | None = typer.Option(None, "--min-trust", min=0, max=100, help="Exit with code 1 when the trust score is lower", rich_help_panel="Gates"),
+    baseline: str | None = typer.Option(None, "--baseline", metavar="PATH", help="Ignore findings accepted in this baseline file", rich_help_panel="Gates"),
+    new_baseline: str | None = typer.Option(None, "--write-baseline", metavar="PATH", help="Accept the current findings into a new baseline file", rich_help_panel="Gates"),
+    exclude: list[str] | None = typer.Option(None, "--exclude", metavar="GLOB", help="Skip matching paths; can be repeated"),
+    config: str | None = typer.Option(None, "--config", metavar="PATH", help="Read defaults from a TOML file. Never loaded automatically"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Print only the verdict and the saved files"),
 ):
     """
-    Scan a repository, directory, or source file recursively for security risks with Repository Isolation.
+    Scan a repository, directory, or source file for security risks.
     """
-    console.print()
-    header_content = (
-        "[bold cyan]SKILLGUARD[/bold cyan]\n"
-        "[italic dim]Trust but Verify for AI Agent Skills, MCP Servers, and Plugins[/italic dim]"
-    )
-    console.print(Panel(Align.center(header_content), border_style="cyan", box=box.ROUNDED))
-    console.print()
-
-    is_github = is_github_url(path)
-    github_repo_name = None
-    if is_github:
-        try:
-            github_repo_name = get_repository_name(path)
-        except Exception as e:
-            console.print(f"[bold red]GitHub Scan Error:[/] {e}")
-            raise typer.Exit(code=1)
-
-    temp_dir_obj = None
     try:
-        if is_github:
-            try:
-                temp_dir_obj = tempfile.TemporaryDirectory(prefix="skillguard_git_")
-                scan_path = Path(temp_dir_obj.name)
-                console.print(f"[bold blue]Cloning GitHub repository [cyan]{path}[/cyan] into temporary directory...[/bold blue]")
-                clone_repository(path, str(scan_path))
-            except GitHubScannerError as e:
-                console.print(f"[bold red]GitHub Scan Error:[/] {e}")
-                raise typer.Exit(code=1)
-            except Exception as e:
-                console.print(f"[bold red]Unexpected error during clone:[/] {e}")
-                raise typer.Exit(code=1)
-        else:
-            scan_path = Path(path).resolve()
-            if not scan_path.exists():
-                console.print(f"[bold red]Error:[/] Path does not exist: {path}")
-                raise typer.Exit(code=1)
+        settings = load_config(Path(config)) if config else ScanConfig()
+        baseline_path = baseline or settings.baseline
+        accepted = load_baseline(Path(baseline_path)) if baseline_path else frozenset()
+    except (ConfigError, BaselineError) as error:
+        _fail(str(error))
+    gate = (fail_on or settings.fail_on).lower()
+    if gate not in FAIL_ON_CHOICES:
+        _fail(f"--fail-on must be one of: {', '.join(FAIL_ON_CHOICES)}")
 
-        _run_scan(
-            scan_path=scan_path,
-            json_report=json_report,
-            html_report=html_report,
-            full=full,
-            trust=trust,
-            ai=ai,
-            output=output,
-            is_github=is_github,
-            github_repo_name=github_repo_name,
-            path=path,
-            verify_runtime=verify_runtime,
-            runtime_timeout=runtime_timeout
+    options = ScanOptions(
+        full=full or settings.full,
+        trust=trust or settings.trust,
+        ai=ai,
+        verify_runtime=verify_runtime,
+        runtime_timeout=runtime_timeout,
+        disabled_rules=frozenset(settings.disable_rules),
+        exclude=(*settings.exclude, *(exclude or ())),
+        baseline=accepted,
+    )
+    # Naming a file asks for it, with or without --json or --html.
+    html_path = html_output or ("report.html" if html_report else None)
+    asked_for_file = html_path or sarif or markdown
+    outputs = Outputs(
+        json=output or ("report.json" if json_report or not asked_for_file else None),
+        html=html_path,
+        sarif=sarif,
+        markdown=markdown,
+        new_baseline=new_baseline,
+    )
+
+    if not quiet:
+        print_header(console, path)
+
+    def fetching() -> None:
+        if not quiet:
+            console.print("[dim]Downloading into a temporary folder[/dim]")
+
+    try:
+        with open_source(path, fetching) as source:
+            report = _run(source, path, options, quiet)
+    except ScanError as error:
+        _fail(str(error))
+    if report is None:
+        console.print("[yellow]Nothing to scan: no supported files were found.[/yellow]")
+        raise typer.Exit(code=0)
+
+    outputs.write(report)
+    if quiet:
+        summary = report.portfolio_summary
+        style = verdict_style(summary.verdict)
+        console.print(f"[{style}]{summary.verdict}[/{style}] trust {summary.deciding_trust_score}/100, {counted(len(report.findings), 'high or critical finding')}")
+    else:
+        print_report(console, report, ai=ai)
+    for line in outputs.written:
+        console.print(escape(line), soft_wrap=True)
+
+    failures = gate_failures(report, gate, min_trust if min_trust is not None else settings.min_trust)
+    for failure in failures:
+        console.print(f"[bold red]Failed:[/] {failure}")
+    raise typer.Exit(code=1 if failures else 0)
+
+
+def gate_failures(report: Report, fail_on: str, min_trust: int | None) -> list[str]:
+    """Reasons this report should fail a build; empty when it passes."""
+    failures = []
+    summary = report.portfolio_summary
+    if fail_on == "dangerous":
+        if summary.verdict == "DANGEROUS":
+            failures.append("the verdict is DANGEROUS")
+    elif fail_on != "never":
+        limit = severity_rank(fail_on)
+        findings = [f for r in report.repositories for f in (*r.findings, *r.observations)]
+        count = sum(1 for f in findings if severity_rank(f.severity) <= limit)
+        if count:
+            failures.append(f"{counted(count, 'finding')} of severity {fail_on.upper()} or above")
+    # An average would let many harmless projects hide a dangerous one.
+    if min_trust is not None and summary.deciding_trust_score < min_trust:
+        failures.append(f"trust score {summary.deciding_trust_score} is below the minimum of {min_trust}")
+    return failures
+
+
+def _run(source: Source, shown: str, options: ScanOptions, quiet: bool) -> Report | None:
+    discovery: Discovery = discover(source.path, name=source.name, display_path=shown if source.name else None, exclude=options.exclude)
+    if not discovery.targets:
+        return None
+    if not quiet:
+        print_discovery(console, [target.name for target in discovery.targets], discovery.total_files, discovery.languages)
+    with console.status("Scanning", spinner="dots") as status:
+        events = ScanEvents(
+            repository_started=lambda repo, index, total: status.update(f"Scanning {escape(repo)}" + (f" ({index} of {total})" if total > 1 else "")),
+            warning=lambda message: console.print(f"[yellow]Note:[/] {escape(message)}"),
         )
-    finally:
-        if temp_dir_obj:
-            try:
-                cleanup_repository(temp_dir_obj.name)
-            except Exception:
-                pass
+        return scan_discovered(discovery, options, events, target=shown, package=source.package)
 
-def _run_scan(
-    scan_path: Path,
-    json_report: bool,
-    html_report: bool,
-    full: bool,
-    trust: bool,
-    ai: bool,
-    output: str,
-    is_github: bool,
-    github_repo_name: str,
-    path: str,
-    verify_runtime: bool = False,
-    runtime_timeout: float = 10.0,
+
+@app.command()
+def audit(
+    packages: bool = typer.Option(False, "--packages", help="Also download and scan the npm and PyPI packages of the configured servers"),
+    json_output: str | None = typer.Option(None, "--json", metavar="PATH", help="Write a JSON report"),
+    html_output: str | None = typer.Option(None, "--html", metavar="PATH", help="Write an HTML report"),
+    home: str | None = typer.Option(None, "--home", metavar="PATH", help="Look in this home directory instead of yours"),
 ):
-    # Load files using the repository discovery engine
-    try:
-        files, lang_stats, repo_count = get_scan_targets(scan_path)
-    except Exception as e:
-        console.print(f"[bold red]Error during file discovery:[/] {e}")
+    """
+    Check the MCP servers and skills already installed on this computer.
+    """
+    from skillguard.audit import audit as run_audit
+
+    folder = Path(home).expanduser().resolve() if home else Path.home()
+    if not folder.is_dir():
+        _fail(f"Not a folder: {folder}")
+    print_header(console, "Installed MCP servers and skills")
+    with console.status("Looking for AI apps", spinner="dots") as status:
+        report, inventory = run_audit(
+            folder,
+            packages=packages,
+            progress=lambda message: status.update(escape(message)),
+            warning=lambda message: console.print(f"[yellow]Skipped:[/] {escape(message)}"),
+        )
+    if report is None:
+        console.print("No configured MCP servers or skills were found.")
+        return
+    # Written first, so that piping the output into a pager cannot lose it.
+    outputs = Outputs(json=json_output, html=html_output)
+    outputs.write(report)
+
+    if inventory.servers:
+        console.print("\n[bold]Configured MCP servers[/bold]\n")
+        table = Table(box=None, padding=(0, 3, 0, 0), pad_edge=False, header_style="dim")
+        for heading in ("Server", "App", "Runs"):
+            table.add_column(heading, overflow="fold", style="bold" if heading == "Server" else None)
+        for server in inventory.servers:
+            runs = f"{server.package.registry}: {server.package.name} {server.package.version or '(newest version)'}" if server.package else server.remote or "a program on this computer"
+            table.add_row(escape(server.name), server.client, escape(runs))
+        console.print(Padding(table, (0, 2), expand=False))
+    print_report(console, report)
+    if not packages and any(server.package for server in inventory.servers):
+        console.print("[dim]Only the configuration was checked. Add --packages to also scan the code of these servers.[/dim]")
+    for line in outputs.written:
+        console.print(escape(line), soft_wrap=True)
+    if report.portfolio_summary.verdict == "DANGEROUS":
         raise typer.Exit(code=1)
 
-    if not files:
-        console.print("[yellow]WARNING: No supported files found to scan.[/yellow]")
-        raise typer.Exit(code=0)
 
-    # Detect repository boundaries and group files
-    from skillguard.core.repository_discovery import discover_files
-    try:
-        _, git_repos, flutter_roots = discover_files(scan_path)
-        repo_files_map = group_files_by_repository(scan_path, files, git_repos, flutter_roots)
-    except Exception as e:
-        console.print(f"[bold red]Error during repository grouping:[/] {e}")
-        raise typer.Exit(code=1)
+# -------------------------------------------------------------------------- rules
 
-    # Output repository discovery info
-    console.print(f"Found [bold cyan]{len(repo_files_map)}[/bold cyan] repositories")
-    console.print(f"Found [bold cyan]{len(files)}[/bold cyan] source files")
-    console.print()
-    for lang, count in lang_stats.items():
-        console.print(f"{lang}: [bold]{count}[/bold]")
-    console.print()
-    
-    if verify_runtime:
-        full = True
-        trust = True
-    analysis_type = "Full Analysis + Runtime Verification" if verify_runtime else ("Full Analysis" if full else "Code AST Analysis")
-    console.print(f"[bold blue]Beginning {analysis_type}...[/bold blue]")
-    console.print()
 
-    profiler = ProjectProfiler()
-    repositories_reports: List[RepositoryReport] = []
+@app.command()
+def rules(
+    category: str | None = typer.Option(None, "--category", "-c", help="Show one category, for example 'agent' or 'network'"),
+    severity: str | None = typer.Option(None, "--severity", "-s", help="Show one severity, for example 'critical'"),
+):
+    """
+    List every rule SkillGuard checks.
+    """
+    selected = [
+        rule for rule in RULES.values()
+        if (not category or category.lower() in f"{rule.category} {rule.category_label}".lower())
+        and (not severity or rule.severity == severity.upper())
+    ]
+    if not selected:
+        _fail("No rule matches. Categories: " + ", ".join(sorted(CATEGORY_LABELS.values())))
+    table = Table(box=None, padding=(0, 2, 0, 0), pad_edge=False, header_style="dim")
+    table.add_column("Rule", style="cyan", no_wrap=True)
+    table.add_column("Severity", no_wrap=True)
+    table.add_column("Category")
+    table.add_column("What it finds")
+    for rule in selected:
+        style = severity_style(rule.severity)
+        table.add_row(rule.id, f"[{style}]{rule.severity}[/{style}]", rule.category_label, escape(rule.title))
+    console.print(table)
+    console.print(f"[dim]{len(selected)} rules. Run 'skillguard explain RULE' for details.[/dim]")
 
-    # Execute isolated repository scans
-    for repo_root, repo_files in repo_files_map.items():
-        repo_name = repo_root.name or repo_root.resolve().name or "root"
-        if is_github and repo_root == scan_path:
-            repo_name = github_repo_name
-        with console.status(f"[bold blue]Scanning repository: {repo_name}...", spinner="dots"):
-            repo_findings = []
-            
-            # Execute AST scanners for this repo's files
-            for file_path in repo_files:
-                try:
-                    ext = file_path.suffix.lower()
-                    if ext == ".py":
-                        file_findings = scan_file(file_path, repo_root)
-                    elif ext == ".js":
-                        file_findings = JavaScriptScanner(file_path, repo_root).scan()
-                    elif ext == ".ts":
-                        file_findings = TypeScriptScanner(file_path, repo_root).scan()
-                    elif ext == ".dart":
-                        file_findings = DartScanner(file_path, repo_root).scan()
-                    else:
-                        file_findings = []
-                    repo_findings.extend(file_findings)
-                except Exception as e:
-                    console.print(f"[dim red]Error scanning {file_path.name} in {repo_name}: {e}[/]")
 
-            # Execute plugin supply chain analyzers if --full is set
-            if full:
-                for analyzer in analyzer_registry:
-                    try:
-                        analyzer_findings = analyzer.analyze(repo_root)
-                        repo_findings.extend(analyzer_findings)
-                    except Exception as e:
-                        console.print(f"[dim red]Error running {analyzer.__class__.__name__} on {repo_name}: {e}[/]")
+@app.command()
+def explain(rule_id: str = typer.Argument(..., help="Rule ID, for example TNT002")):
+    """
+    Explain a rule: what it finds, why it matters, and how to fix it.
+    """
+    rule = get_rule(rule_id)
+    if rule is None:
+        _fail(f"Unknown rule: {rule_id}. Run 'skillguard rules' for the full list.")
+    style = severity_style(rule.severity)
+    lines = [
+        f"[cyan]{rule.id}[/cyan]  [bold]{escape(rule.title)}[/bold]",
+        f"[{style}] {rule.severity} [/{style}]  {rule.category_label}" + (f"  [dim]{rule.cwe}[/dim]" if rule.cwe else ""),
+        "",
+        escape(rule.description),
+        "",
+        "[bold]How to fix[/bold]",
+        escape(rule.remediation),
+    ]
+    console.print(Padding("\n".join(lines), (1, 2), expand=False), highlight=False)
 
-            # Classify project type
-            repo_project_type = profiler.profile_project(repo_root)
 
-            # Evaluate results with context-awareness over repo findings list
-            repo_score, repo_risk_level = evaluate_risk(repo_findings, repo_root)
-            repo_trust_report = calculate_trust_score(repo_findings, repo_root)
+# ---------------------------------------------------------------------- benchmarks
 
-            # Calculate active capabilities & permission footprint
-            try:
-                repo_behavior = BehaviorAnalyzer().analyze_behavior(repo_root, repo_findings)
-            except Exception:
-                repo_behavior = None
-                
-            net_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.network_access:
-                net_rules = {f.id for f in repo_findings if f.category == "NETWORK"}
-                if any(r in {"NET001", "NET003", "NET004", "NET005", "NET007", "NET102"} for r in net_rules):
-                    net_level = PermissionLevel.HIGH
-                else:
-                    net_level = PermissionLevel.MEDIUM
-            elif any(f.id == "NET201" for f in repo_findings):
-                net_level = PermissionLevel.MEDIUM
-
-            filesystem_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.filesystem_access:
-                file_rules = {f.id for f in repo_findings if f.category == "FILE_SYSTEM"}
-                if any(r in {"FIL003", "FIL102", "DKR005"} for r in file_rules):
-                    filesystem_level = PermissionLevel.HIGH
-                else:
-                    filesystem_level = PermissionLevel.MEDIUM
-
-            environment_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.credential_access:
-                environment_level = PermissionLevel.HIGH
-            elif any(f.category == "SECRET_ACCESS" or f.id in {"SEC001", "SEC002", "SEC102"} for f in repo_findings):
-                environment_level = PermissionLevel.MEDIUM
-
-            database_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.database_access:
-                database_level = PermissionLevel.HIGH
-            elif "db" in str([f.message for f in repo_findings]).lower():
-                database_level = PermissionLevel.MEDIUM
-
-            browser_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.browser_automation:
-                browser_level = PermissionLevel.HIGH
-
-            command_level = PermissionLevel.NONE
-            cmd_rules = {f.id for f in repo_findings if f.category == "COMMAND_EXECUTION"}
-            if cmd_rules:
-                command_level = PermissionLevel.HIGH
-
-            container_level = PermissionLevel.NONE
-            docker_rules = {f.id for f in repo_findings if f.id.startswith("DKR")}
-            if docker_rules:
-                if any(r in {"DKR003", "DKR005", "DKR006"} for r in docker_rules):
-                    container_level = PermissionLevel.HIGH
-                else:
-                    container_level = PermissionLevel.MEDIUM
-
-            git_level = PermissionLevel.NONE
-            gha_rules = {f.id for f in repo_findings if f.id.startswith("GHA")}
-            if gha_rules:
-                if any(r in {"GHA001", "GHA003"} for r in gha_rules):
-                    git_level = PermissionLevel.HIGH
-                else:
-                    git_level = PermissionLevel.MEDIUM
-
-            repo_footprint = PermissionFootprint(
-                network_access=net_level,
-                filesystem_access=filesystem_level,
-                environment_access=environment_level,
-                database_access=database_level,
-                browser_automation=browser_level,
-                command_execution=command_level,
-                container_management=container_level,
-                git_operations=git_level
-            )
-
-            # Separate capabilities from vulnerabilities (Keep only HIGH/CRITICAL in reported findings)
-            repo_security_findings = [f for f in repo_findings if f.severity.upper() in {"HIGH", "CRITICAL"}]
-
-            # Evaluate Claim vs Behavior
-            repo_eval = None
-            if trust or full or ai:
-                try:
-                    repo_claims = RuleBasedClaimExtractor().extract_claims(repo_root)
-                    repo_eval = TrustEvaluator().evaluate(repo_claims, repo_behavior or BehaviorProfile())
-                    if ai:
-                        from skillguard.analysis.llm_providers import get_provider
-                        provider = get_provider()
-                        caps = {
-                            "Network Access": bool(repo_behavior.network_access) if repo_behavior else False,
-                            "Filesystem Access": bool(repo_behavior.filesystem_access) if repo_behavior else False,
-                            "Database Access": bool(repo_behavior.database_access) if repo_behavior else False,
-                            "Email Access": bool(repo_behavior.email_access) if repo_behavior else False,
-                            "Browser Automation": bool(repo_behavior.browser_automation) if repo_behavior else False,
-                            "Credential Access": bool(repo_behavior.credential_access) if repo_behavior else False,
-                            "Command Execution": bool(repo_behavior.command_execution) if repo_behavior else False,
-                            "Environment Access": bool(repo_behavior.environment_access) if repo_behavior else False,
-                        }
-                        try:
-                            ai_result = provider.analyze(repo_claims.claimed_purpose, caps)
-                            repo_eval.ai_assessment = ai_result.get("assessment", [])
-                            repo_eval.ai_trust_impact = ai_result.get("trust_impact", 0)
-                            repo_eval.ai_verdict = ai_result.get("verdict", "REVIEW REQUIRED")
-                            
-                            # Deduct from trust score
-                            ai_deduction = abs(repo_eval.ai_trust_impact)
-                            repo_eval.trust_score = max(0, repo_eval.trust_score - ai_deduction)
-                        except Exception as e:
-                            console.print(f"[bold red]AI Analysis Error on {repo_name}:[/] {e}")
-                            raise typer.Exit(code=1)
-                except typer.Exit:
-                    raise
-                except Exception as e:
-                    console.print(f"[dim red]Error during claim/behavior evaluation on {repo_name}: {e}[/]")
-
-            # Optional runtime verification is isolated and fail-closed. The
-            # runtime report is still emitted when Linux sandbox tooling is
-            # unavailable so a missing verifier cannot look like a pass.
-            repo_runtime_verification = None
-            if verify_runtime:
-                try:
-                    runtime_claims = RuleBasedClaimExtractor().extract_profile(repo_root)
-                    runtime_profile = RuntimeCapture(timeout_seconds=runtime_timeout).capture(repo_root)
-                    repo_runtime_verification = compare_runtime_claims(runtime_claims, runtime_profile)
-                except Exception as e:
-                    console.print(f"[dim red]Runtime verification error on {repo_name}: {e}[/]")
-
-            # Verdict Logic:
-            # Trust >= 85 and Risk LOW => SAFE
-            # Trust 60-84 => REVIEW RECOMMENDED
-            # Trust < 60 => HIGH RISK
-            # Trust < 40 => DANGEROUS
-            t_val = repo_trust_report.overall_score
-            if repo_eval is not None:
-                t_val = min(t_val, repo_eval.trust_score)
-            if repo_runtime_verification is not None and repo_runtime_verification.verification_score is not None:
-                t_val = min(t_val, repo_runtime_verification.verification_score)
-
-            has_repo_critical = any(f.severity.upper() == "CRITICAL" for f in repo_security_findings)
-            has_repo_high = any(f.severity.upper() == "HIGH" for f in repo_security_findings)
-
-            if ai and repo_eval and repo_eval.ai_verdict:
-                repo_verdict = repo_eval.ai_verdict
-            elif t_val < 40 or has_repo_critical:
-                repo_verdict = "DANGEROUS"
-            elif t_val < 60:
-                repo_verdict = "HIGH RISK"
-            elif verify_runtime and (repo_runtime_verification is None or not repo_runtime_verification.verification_available):
-                repo_verdict = "REVIEW RECOMMENDED"
-            elif t_val >= 85 and repo_risk_level == RiskLevel.LOW and not has_repo_high:
-                repo_verdict = "SAFE"
-            else:
-                repo_verdict = "REVIEW RECOMMENDED"
-
-            repo_report = RepositoryReport(
-                name=repo_name,
-                path=str(repo_root.resolve().as_posix()),
-                score=repo_score,
-                risk=repo_risk_level,
-                trust_score=repo_trust_report,
-                permission_footprint=repo_footprint,
-                findings=repo_security_findings,
-                evaluation_report=repo_eval,
-                runtime_verification=repo_runtime_verification,
-                project_type=repo_project_type.value,
-                verdict=repo_verdict
-            )
-            repositories_reports.append(repo_report)
-
-    # Sort repositories by risk score descending
-    repositories_reports.sort(key=lambda r: r.score, reverse=True)
-
-    # Calculate overall Portfolio metrics
-    total_repos = len(repositories_reports)
-    total_files = len(files)
-    if total_repos > 0:
-        overall_trust = int(sum(r.trust_score.overall_score for r in repositories_reports) / total_repos)
-        overall_risk_score = max(r.score for r in repositories_reports)
-    else:
-        overall_trust = 100
-        overall_risk_score = 0
-    overall_risk_lvl = get_risk_level(overall_risk_score)
-
-    # Portfolio Verdict Logic
-    # Remove global DANGEROUS verdicts unless the overall portfolio is actually dangerous:
-    # Portfolio is DANGEROUS if any repo is DANGEROUS or overall trust < 40.
-    has_critical_anywhere = any(any(f.severity.upper() == "CRITICAL" for f in r.findings) for r in repositories_reports)
-    if any(r.verdict == "DANGEROUS" for r in repositories_reports) or overall_trust < 40 or has_critical_anywhere:
-        overall_verdict = "DANGEROUS"
-        overall_message = "The portfolio contains dangerous repositories with severe security exploits."
-    elif any(r.verdict == "HIGH RISK" for r in repositories_reports) or overall_trust < 60:
-        overall_verdict = "HIGH RISK"
-        overall_message = "One or more repositories contain high risk findings."
-    elif any(r.verdict == "REVIEW RECOMMENDED" for r in repositories_reports) or overall_trust < 85:
-        overall_verdict = "REVIEW RECOMMENDED"
-        overall_message = "Review recommended: Repositories exhibit unexpected capabilities or moderate risk."
-    else:
-        overall_verdict = "SAFE"
-        overall_message = "All repositories are safe and conform to expected behavior profiles."
-
-    portfolio_summary = PortfolioSummary(
-        total_repositories=total_repos,
-        total_files=total_files,
-        overall_trust_score=overall_trust,
-        overall_risk_score=overall_risk_score,
-        overall_risk_level=overall_risk_lvl,
-        verdict=overall_verdict,
-        message=overall_message
-    )
-
-    # Flat aggregated findings and portfolio trust reports for backward compatibility
-    all_flat_findings: List[Finding] = []
-    for r in repositories_reports:
-        all_flat_findings.extend(r.findings)
-
-    if total_repos > 0:
-        avg_code = int(sum(r.trust_score.code_safety for r in repositories_reports) / total_repos)
-        avg_chain = int(sum(r.trust_score.supply_chain_safety for r in repositories_reports) / total_repos)
-        avg_secrets = int(sum(r.trust_score.secrets_hygiene for r in repositories_reports) / total_repos)
-        avg_net = int(sum(r.trust_score.network_risk for r in repositories_reports) / total_repos)
-        avg_container = int(sum(r.trust_score.container_security for r in repositories_reports) / total_repos)
-    else:
-        avg_code = avg_chain = avg_secrets = avg_net = avg_container = 100
-
-    all_reasons = []
-    all_risks = []
-    all_behaviors = []
-    for r in repositories_reports:
-        all_reasons.extend(r.trust_score.reasons)
-        all_risks.extend(r.trust_score.top_risks)
-        all_behaviors.extend(r.trust_score.most_common_behaviors)
-
-    portfolio_trust_report = TrustScoreReport(
-        overall_score=overall_trust,
-        code_safety=avg_code,
-        supply_chain_safety=avg_chain,
-        secrets_hygiene=avg_secrets,
-        network_risk=avg_net,
-        container_security=avg_container,
-        reasons=list(set(all_reasons)),
-        top_risks=list(set(all_risks)),
-        most_common_behaviors=list(set(all_behaviors))
-    )
-
-    portfolio_footprint = PermissionFootprint(
-        network_access=max_level([r.permission_footprint.network_access for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        filesystem_access=max_level([r.permission_footprint.filesystem_access for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        environment_access=max_level([r.permission_footprint.environment_access for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        database_access=max_level([r.permission_footprint.database_access for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        browser_automation=max_level([r.permission_footprint.browser_automation for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        command_execution=max_level([r.permission_footprint.command_execution for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        container_management=max_level([r.permission_footprint.container_management for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE,
-        git_operations=max_level([r.permission_footprint.git_operations for r in repositories_reports]) if repositories_reports else PermissionLevel.NONE
-    )
-
-    report = Report(
-        score=overall_risk_score,
-        risk=overall_risk_lvl,
-        findings=all_flat_findings,
-        trust_score=portfolio_trust_report,
-        evaluation_report=None,
-        runtime_verification=(repositories_reports[0].runtime_verification if len(repositories_reports) == 1 else None),
-        project_type="Portfolio",
-        permission_footprint=portfolio_footprint,
-        executive_summary=ExecutiveSummary(verdict=overall_verdict, message=overall_message),
-        repositories=repositories_reports,
-        portfolio_summary=portfolio_summary
-    )
-
-    # Write JSON report
-    json_path = None
-    if json_report or (not html_report):
-        try:
-            json_path = write_report_json(report, output)
-        except Exception as e:
-            console.print(f"[bold red]Error saving JSON report:[/] {e}")
-
-    # Write HTML report
-    html_path = None
-    if html_report:
-        try:
-            html_path = write_html_report(report, portfolio_trust_report, "report.html")
-        except Exception as e:
-            console.print(f"[bold red]Error saving HTML report:[/] {e}")
-
-    if is_github:
-        console.print("Repository Source:")
-        console.print("GitHub")
-        console.print()
-        console.print("Repository URL:")
-        console.print(path)
-        console.print()
-        console.print("Repository Name:")
-        console.print(github_repo_name)
-        console.print()
-
-    # 1. Output Portfolio Summary
-    verdict_style = get_verdict_style(overall_verdict)
-    verdict_border = get_verdict_border_style(overall_verdict)
-    summary_text = (
-        f"Verdict: [{verdict_style}] {overall_verdict} [/{verdict_style}]\n"
-        f"Message: [italic]{overall_message}[/italic]\n\n"
-        f"Total Repositories: [bold cyan]{total_repos}[/bold cyan]\n"
-        f"Total Source Files: [bold cyan]{total_files}[/bold cyan]\n"
-        f"Overall Trust Score: [bold]{overall_trust}/100[/bold]\n"
-        f"Overall Risk Score: [bold]{overall_risk_score}[/bold] ({overall_risk_lvl.value})"
-    )
-    console.print(
-        Panel(
-            summary_text,
-            title="Portfolio Summary",
-            border_style=verdict_border,
-            box=box.ROUNDED,
-            expand=False
-        )
-    )
-    console.print()
-
-    # 2. Output Repository Rankings
-    console.print("[bold cyan]Repository Rankings (Highest Risk First):[/bold cyan]")
-    rankings_table = Table(box=box.ROUNDED, border_style="dim")
-    rankings_table.add_column("Repository", style="bold white")
-    rankings_table.add_column("Verdict", justify="center")
-    rankings_table.add_column("Project Type", style="cyan")
-    rankings_table.add_column("Trust Score", justify="center", style="bold")
-    rankings_table.add_column("Risk Score", justify="center", style="bold")
-    rankings_table.add_column("Risk Level", justify="center")
-    
-    for r in repositories_reports:
-        rv_style = get_verdict_style(r.verdict)
-        rv_text = f"[{rv_style}] {r.verdict} [/{rv_style}]"
-        
-        rr_style = get_risk_style(r.risk)
-        rr_text = f"[{rr_style}] {r.risk.value} [/{rr_style}]"
-        
-        rankings_table.add_row(
-            r.name,
-            rv_text,
-            r.project_type,
-            f"{r.trust_score.overall_score}/100",
-            str(r.score),
-            rr_text
-        )
-    console.print(rankings_table)
-    console.print()
-
-    # 3. Output Highest Risk Repositories
-    console.print("[bold red]Highest Risk Repositories:[/bold red]")
-    high_risk_repos = [r for r in repositories_reports if r.verdict in {"DANGEROUS", "HIGH RISK"}]
-    if high_risk_repos:
-        for r in high_risk_repos:
-            rv_style = get_verdict_style(r.verdict)
-            console.print(f"  • [bold white]{r.name}[/bold white] - [{rv_style}]{r.verdict}[/{rv_style}] (Trust: {r.trust_score.overall_score}, Risk: {r.score})")
-    else:
-        console.print("  (None)")
-    console.print()
-
-    # 4. Output Safest Repositories
-    console.print("[bold green]Safest Repositories:[/bold green]")
-    safe_repos = [r for r in repositories_reports if r.verdict == "SAFE"]
-    if safe_repos:
-        for r in safe_repos:
-            console.print(f"  • [bold white]{r.name}[/bold white] - [bold green]SAFE[/bold green] (Trust: {r.trust_score.overall_score}, Risk: {r.score})")
-    else:
-        console.print("  (None)")
-    console.print()
-
-    # 5. Output Top Findings
-    if not all_flat_findings:
-        console.print(
-            Panel(
-                "[bold green]No security issues or dangerous patterns detected across any repository![/]",
-                border_style="green",
-                box=box.ROUNDED
-            )
-        )
-    else:
-        console.print("[bold red]Top Findings (HIGH/CRITICAL):[/]")
-        console.print()
-        
-        findings_table = Table(box=box.ROUNDED, border_style="dim")
-        findings_table.add_column("Repository", style="bold white")
-        findings_table.add_column("Severity", justify="center", style="bold")
-        findings_table.add_column("Confidence", justify="center", style="bold")
-        findings_table.add_column("Category", style="cyan")
-        findings_table.add_column("Location", style="dim green")
-        findings_table.add_column("Message", style="white")
-
-        # Aggregate findings per repository
-        aggregated_with_repo = []
-        for r in repositories_reports:
-            r_aggregated = aggregate_findings(r.findings)
-            for f in r_aggregated:
-                aggregated_with_repo.append((r.name, f))
-
-        for repo_name, f in aggregated_with_repo:
-            sev_style = get_risk_style(RiskLevel(f.severity))
-            sev_text = f"[{sev_style}]{f.severity}[/{sev_style}]"
-            
-            conf_style = get_confidence_style(f.confidence)
-            conf_text = f"[{conf_style}]{f.confidence}[/{conf_style}]"
-            
-            findings_table.add_row(
-                repo_name,
-                sev_text,
-                conf_text,
-                f.category,
-                f"{f.file}:{f.line}",
-                f.message
-            )
-        console.print(findings_table)
-        console.print()
-
-    # 6. Output Claim vs Behavior details if run
-    for r in repositories_reports:
-        if r.evaluation_report:
-            eval_rep = r.evaluation_report
-            if ai and eval_rep.ai_assessment is not None:
-                # Format observed capabilities list
-                caps_list = []
-                if eval_rep.observed_behavior.network_access: caps_list.append("Network Access")
-                if eval_rep.observed_behavior.filesystem_access: caps_list.append("Filesystem Access")
-                if eval_rep.observed_behavior.command_execution: caps_list.append("Command Execution")
-                if eval_rep.observed_behavior.environment_access: caps_list.append("Environment Access")
-                if eval_rep.observed_behavior.database_access: caps_list.append("Database Access")
-                if eval_rep.observed_behavior.browser_automation: caps_list.append("Browser Automation")
-                
-                caps_str = "\n".join(f"✓ {c}" for c in caps_list) if caps_list else "None"
-                
-                # Format AI Assessment statements
-                assessment_str = "\n\n".join(eval_rep.ai_assessment) if eval_rep.ai_assessment else "No issues detected by AI."
-                
-                console.print("Claimed Purpose:")
-                console.print(eval_rep.claimed_purpose)
-                console.print()
-                console.print("Observed Capabilities:")
-                console.print(caps_str)
-                console.print()
-                console.print("AI Assessment:")
-                console.print()
-                console.print(assessment_str)
-                console.print()
-                console.print("Trust Impact:")
-                console.print(f"{eval_rep.ai_trust_impact}")
-                console.print()
-                console.print("Verdict:")
-                console.print(eval_rep.ai_verdict)
-                console.print()
-            else:
-                categories_str = ", ".join(c.value for c in eval_rep.claimed_categories)
-                
-                # Format observed behaviors list
-                behaviors = []
-                if eval_rep.observed_behavior.network_access: behaviors.append("Network Access")
-                if eval_rep.observed_behavior.filesystem_access: behaviors.append("Filesystem Access")
-                if eval_rep.observed_behavior.credential_access: behaviors.append("Credential Access")
-                if eval_rep.observed_behavior.database_access: behaviors.append("Database Access")
-                if eval_rep.observed_behavior.email_access: behaviors.append("Email Access")
-                if eval_rep.observed_behavior.browser_automation: behaviors.append("Browser Automation")
-                
-                behavior_str = "\n".join(f"  ✓ {b}" for b in behaviors) if behaviors else "  ✓ None"
-                warnings_str = "\n".join(f"  ⚠️ {m}" for m in eval_rep.mismatches) if eval_rep.mismatches else "  ✓ None"
-                
-                trust_style = "bold green" if eval_rep.trust_score >= 80 else ("bold yellow" if eval_rep.trust_score >= 50 else "bold red")
-                
-                trust_text = (
-                    f"Claimed Purpose:\n  [bold cyan]{eval_rep.claimed_purpose}[/bold cyan] ({categories_str})\n\n"
-                    f"Observed Behavior:\n{behavior_str}\n\n"
-                    f"Warnings:\n{warnings_str}\n\n"
-                    f"Verdict: [{trust_style}]{eval_rep.verdict} ({eval_rep.trust_score}/100)[/{trust_style}]"
-                )
-                
-                console.print(
-                    Panel(
-                        trust_text,
-                        title=f"[bold]Claim vs Behavior Evaluation: {r.name}[/bold]",
-                        border_style="cyan",
-                        box=box.ROUNDED
-                    )
-                )
-                console.print()
-
-    # 7. Output Claim vs Runtime details if requested
-    for r in repositories_reports:
-        if r.runtime_verification:
-            verification = r.runtime_verification
-            runtime = verification.runtime_profile
-            finding_text = "\n".join(f"  ⚠️ {item.message}" for item in verification.findings) or "  ✓ None"
-            runtime_text = (
-                f"Status: {runtime.status}\n"
-                f"Files touched: {len(runtime.files_touched)}\n"
-                f"Network connections: {len(runtime.network_connections)}\n"
-                f"Subprocesses: {len(runtime.subprocesses)}\n"
-                f"Trust delta: {verification.trust_delta}\n"
-                f"Verification score: {verification.verification_score}/100\n\n"
-                f"Findings:\n{finding_text}"
-            )
-            console.print(Panel(runtime_text, title=f"[bold]Claim vs Runtime Verification: {r.name}[/bold]", border_style="magenta", box=box.ROUNDED))
-            console.print()
-
-    if json_path:
-        console.print(f"Report saved to: [bold underline]{json_path}[/]")
-    if html_path:
-        console.print(f"HTML Report saved to: [bold underline]{html_path}[/]")
-    console.print()
-    console.print()
-
-    # Exit with code 1 if overall portfolio verdict is DANGEROUS
-    if overall_verdict == "DANGEROUS":
-        raise typer.Exit(code=1)
-    else:
-        raise typer.Exit(code=0)
 
 @app.command("benchmark-runtime")
 def benchmark_runtime(
@@ -867,259 +338,152 @@ def benchmark_runtime(
     """Run claim extraction and fail-closed runtime verification over a URL list."""
     source = Path(repos_file).resolve()
     if not source.exists():
-        console.print(f"[bold red]Benchmark input does not exist:[/] {source}")
+        console.print(f"[bold red]Benchmark input does not exist:[/] {escape(str(source))}")
         raise typer.Exit(code=1)
     urls = source.read_text(encoding="utf-8", errors="ignore").splitlines()
     result_path = run_runtime_benchmark(urls, output, runtime_timeout)
-    console.print(f"Benchmark results saved to: [bold underline]{result_path}[/]")
+    console.print(f"Benchmark results saved to: {escape(str(result_path))}", soft_wrap=True)
 
 
 @app.command()
 def benchmark(
-    repos_file: str = typer.Argument(
-        ...,
-        help="Path to the file containing GitHub repository URLs to scan (one per line)",
-    ),
-    output: str = typer.Option(
-        "benchmark_report.html",
-        "--output",
-        "-o",
-        help="Path to save the HTML benchmark report"
-    ),
-    full: bool = typer.Option(
-        False,
-        "--full",
-        help="Run full analysis (includes AST scanners and all supply chain analyzers)"
-    )
+    repos_file: str = typer.Argument(..., help="File with one GitHub URL or package (npm:name, pypi:name) per line"),
+    output: str = typer.Option("benchmark_report.html", "--output", "-o", help="Path to save the HTML benchmark report"),
+    full: bool = typer.Option(False, "--full", help="Also check dependencies, secrets, Dockerfiles, and CI workflows"),
 ):
     """
     Scan multiple repositories listed in a text file and generate a comparison benchmark report.
     """
-    console.print()
-    header_content = (
-        "[bold cyan]SKILLGUARD BENCHMARK[/bold cyan]\n"
-        "[italic dim]Multi-Repository Vulnerability and Trust Comparison[/italic dim]"
-    )
-    console.print(Panel(Align.center(header_content), border_style="cyan", box=box.ROUNDED))
-    console.print()
+    from skillguard.reports.benchmark_report import write_benchmark_report
 
+    print_header(console, "Benchmark")
     file_path = Path(repos_file).resolve()
     if not file_path.exists():
-        console.print(f"[bold red]Error:[/] File does not exist: {repos_file}")
-        raise typer.Exit(code=1)
-
-    urls = []
-    with open(file_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                urls.append(line)
-
+        _fail(f"File does not exist: {repos_file}")
+    lines = (line.strip() for line in file_path.read_text(encoding="utf-8", errors="ignore").splitlines())
+    urls = [line for line in lines if line and not line.startswith("#")]
     if not urls:
-        console.print("[yellow]WARNING: No repository URLs found in the file.[/yellow]")
+        console.print("[yellow]The file lists no projects.[/yellow]")
         raise typer.Exit(code=0)
+    console.print(f"[dim]{counted(len(urls), 'project')}[/dim]\n", highlight=False)
 
-    console.print(f"Found [bold cyan]{len(urls)}[/bold cyan] repositories to benchmark.")
-    console.print()
-
-    from skillguard.reports.benchmark_report import write_benchmark_report
-    from skillguard.core.github_scanner import (
-        is_github_url, clone_repository, cleanup_repository, get_repository_name,
-        GitHubScannerError
-    )
-    import tempfile
-    
-    reports: List[RepositoryReport] = []
-    profiler = ProjectProfiler()
-
-    for idx, url in enumerate(urls, 1):
-        console.print(f"[bold blue][{idx}/{len(urls)}] Scanning repository:[/] [cyan]{url}[/cyan]")
-        if not is_github_url(url):
-            console.print(f"  [bold red]Error:[/] Invalid GitHub URL: {url}. Skipping.")
+    reports: list[RepositoryReport] = []
+    failed: list[tuple[str, str]] = []
+    for index, url in enumerate(urls, 1):
+        console.print(f"[dim]{index} of {len(urls)}[/dim]  {escape(url)}", highlight=False, soft_wrap=True)
+        try:
+            result = _benchmark_one(url, ScanOptions(full=full))
+        except ScanError as error:
+            failed.append((url, str(error)))
+            console.print(f"  [yellow]Skipped:[/] {escape(str(error))}\n")
             continue
+        reports.append(result)
+        style = verdict_style(result.verdict)
+        console.print(f"  [{style}] {result.verdict} [/{style}]  trust {result.trust_score.overall_score} of 100\n", highlight=False)
 
-        try:
-            repo_name = get_repository_name(url)
-        except Exception:
-            repo_name = f"repo-{idx}"
-
-        temp_dir_obj = None
-        try:
-            temp_dir_obj = tempfile.TemporaryDirectory(prefix="skillguard_bench_")
-            scan_path = Path(temp_dir_obj.name)
-            
-            console.print(f"  Cloning to temporary directory...")
-            clone_repository(url, str(scan_path))
-            
-            # Run scan targets discovery
-            files, lang_stats, _ = get_scan_targets(scan_path)
-            if not files:
-                console.print("  [yellow]No supported files found to scan. Skipping.[/yellow]")
-                continue
-
-            from skillguard.core.repository_discovery import discover_files
-            _, git_repos, flutter_roots = discover_files(scan_path)
-            repo_files_map = group_files_by_repository(scan_path, files, git_repos, flutter_roots)
-
-            repo_root = next(iter(repo_files_map.keys())) if repo_files_map else scan_path
-            repo_files = repo_files_map.get(repo_root, files)
-
-            repo_findings = []
-            
-            # Execute AST scanners for this repo's files
-            for file_path in repo_files:
-                try:
-                    ext = file_path.suffix.lower()
-                    if ext == ".py":
-                        file_findings = scan_file(file_path, repo_root)
-                    elif ext == ".js":
-                        file_findings = JavaScriptScanner(file_path, repo_root).scan()
-                    elif ext == ".ts":
-                        file_findings = TypeScriptScanner(file_path, repo_root).scan()
-                    elif ext == ".dart":
-                        file_findings = DartScanner(file_path, repo_root).scan()
-                    else:
-                        file_findings = []
-                    repo_findings.extend(file_findings)
-                except Exception:
-                    pass
-
-            if full:
-                for analyzer in analyzer_registry:
-                    try:
-                        analyzer_findings = analyzer.analyze(repo_root)
-                        repo_findings.extend(analyzer_findings)
-                    except Exception:
-                        pass
-
-            # Classify project type
-            repo_project_type = profiler.profile_project(repo_root)
-
-            # Evaluate results
-            repo_score, repo_risk_level = evaluate_risk(repo_findings, repo_root)
-            repo_trust_report = calculate_trust_score(repo_findings, repo_root)
-
-            try:
-                repo_behavior = BehaviorAnalyzer().analyze_behavior(repo_root, repo_findings)
-            except Exception:
-                repo_behavior = None
-
-            # Permission footprint
-            net_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.network_access:
-                net_rules = {f.id for f in repo_findings if f.category == "NETWORK"}
-                if any(r in {"NET001", "NET003", "NET004", "NET005", "NET007", "NET102"} for r in net_rules):
-                    net_level = PermissionLevel.HIGH
-                else:
-                    net_level = PermissionLevel.MEDIUM
-            elif any(f.id == "NET201" for f in repo_findings):
-                net_level = PermissionLevel.MEDIUM
-
-            filesystem_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.filesystem_access:
-                file_rules = {f.id for f in repo_findings if f.category == "FILE_SYSTEM"}
-                if any(r in {"FIL003", "FIL102", "DKR005"} for r in file_rules):
-                    filesystem_level = PermissionLevel.HIGH
-                else:
-                    filesystem_level = PermissionLevel.MEDIUM
-
-            environment_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.credential_access:
-                environment_level = PermissionLevel.HIGH
-            elif any(f.category == "SECRET_ACCESS" or f.id in {"SEC001", "SEC002", "SEC102"} for f in repo_findings):
-                environment_level = PermissionLevel.MEDIUM
-
-            database_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.database_access:
-                database_level = PermissionLevel.HIGH
-            elif "db" in str([f.message for f in repo_findings]).lower():
-                database_level = PermissionLevel.MEDIUM
-
-            browser_level = PermissionLevel.NONE
-            if repo_behavior and repo_behavior.browser_automation:
-                browser_level = PermissionLevel.HIGH
-
-            command_level = PermissionLevel.NONE
-            cmd_rules = {f.id for f in repo_findings if f.category == "COMMAND_EXECUTION"}
-            if cmd_rules:
-                command_level = PermissionLevel.HIGH
-
-            container_level = PermissionLevel.NONE
-            docker_rules = {f.id for f in repo_findings if f.id.startswith("DKR")}
-            if docker_rules:
-                if any(r in {"DKR003", "DKR005", "DKR006"} for r in docker_rules):
-                    container_level = PermissionLevel.HIGH
-                else:
-                    container_level = PermissionLevel.MEDIUM
-
-            git_level = PermissionLevel.NONE
-            gha_rules = {f.id for f in repo_findings if f.id.startswith("GHA")}
-            if gha_rules:
-                if any(r in {"GHA001", "GHA003"} for r in gha_rules):
-                    git_level = PermissionLevel.HIGH
-                else:
-                    git_level = PermissionLevel.MEDIUM
-
-            repo_footprint = PermissionFootprint(
-                network_access=net_level,
-                filesystem_access=filesystem_level,
-                environment_access=environment_level,
-                database_access=database_level,
-                browser_automation=browser_level,
-                command_execution=command_level,
-                container_management=container_level,
-                git_operations=git_level
-            )
-
-            repo_security_findings = [f for f in repo_findings if f.severity.upper() in {"HIGH", "CRITICAL"}]
-
-            # Verdict Logic
-            t_val = repo_trust_report.overall_score
-            has_repo_critical = any(f.severity.upper() == "CRITICAL" for f in repo_security_findings)
-            has_repo_high = any(f.severity.upper() == "HIGH" for f in repo_security_findings)
-
-            if t_val < 40 or has_repo_critical:
-                repo_verdict = "DANGEROUS"
-            elif t_val < 60:
-                repo_verdict = "HIGH RISK"
-            elif t_val >= 85 and repo_risk_level == RiskLevel.LOW and not has_repo_high:
-                repo_verdict = "SAFE"
-            else:
-                repo_verdict = "REVIEW RECOMMENDED"
-
-            repo_report = RepositoryReport(
-                name=repo_name,
-                path=url,
-                score=repo_score,
-                risk=repo_risk_level,
-                trust_score=repo_trust_report,
-                permission_footprint=repo_footprint,
-                findings=repo_security_findings,
-                evaluation_report=None,
-                project_type=repo_project_type.value,
-                verdict=repo_verdict
-            )
-            reports.append(repo_report)
-            console.print(f"  [bold green]Scan Success![/] Verdict: [bold]{repo_verdict}[/] | Trust Score: [bold]{t_val}/100[/]")
-            
-        except Exception as e:
-            console.print(f"  [bold red]Error benchmarking {repo_name}:[/] {e}")
-        finally:
-            if temp_dir_obj:
-                try:
-                    cleanup_repository(temp_dir_obj.name)
-                except Exception:
-                    pass
-        console.print()
-
-    # Generate benchmark report
+    if not reports:
+        _fail("None of the projects could be scanned.")
     try:
-        report_path = write_benchmark_report(reports, output)
-        console.print(f"[bold green]Benchmark completed successfully![/]")
-        console.print(f"Report saved to: [bold underline]{report_path}[/]")
-    except Exception as e:
-        console.print(f"[bold red]Error generating benchmark report:[/] {e}")
+        report_path = write_benchmark_report(reports, output, failed=failed)
+    except OSError as error:
+        _fail(f"Could not write the benchmark report: {error}")
+    if failed:
+        console.print(f"[yellow]{len(failed)} of {counted(len(urls), 'project')} could not be scanned; the report lists them.[/yellow]")
+    console.print(f"Benchmark report saved to: {escape(str(report_path))}", soft_wrap=True)
+
+
+def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:
+    """Clone and scan one URL, combining nested projects into a single row."""
+    with open_source(url) as source:
+        report = run_scan(source.path, options, name=source.name, target=url, package=source.package)
+    root = next((r for r in report.repositories if not r.relative_root), report.repositories[0])
+    if len(report.repositories) == 1:
+        return root
+    # The verdict is that of one of the projects, and so are the reasons for it.
+    deciding = max(report.repositories, key=lambda r: (VERDICTS.index(r.verdict), -r.trust_score.overall_score))
+    return root.model_copy(update={
+        "score": report.score,
+        "risk": report.risk,
+        "trust_score": deciding.trust_score,
+        "verdict_reasons": deciding.verdict_reasons,
+        "permission_footprint": report.permission_footprint,
+        "findings": report.findings,
+        "observations": [f for r in report.repositories for f in r.observations],
+        "verdict": report.executive_summary.verdict,
+    })
+
+
+# ------------------------------------------------------------ comparing and serving
+
+
+@app.command()
+def compare(
+    before: str = typer.Argument(..., help="JSON report of the earlier scan"),
+    after: str = typer.Argument(..., help="JSON report of the later scan"),
+    fail_on_new: bool = typer.Option(False, "--fail-on-new", help="Exit with code 1 when the later scan has new high or critical findings"),
+):
+    """
+    Show what changed between two JSON reports of the same project.
+    """
+    reports = []
+    for path in (before, after):
+        try:
+            report = Report.model_validate_json(Path(path).read_text(encoding="utf-8"))
+        except OSError as error:
+            _fail(f"Could not read {path}: {error.strerror or error}")
+        except ValueError:
+            _fail(f"Not a SkillGuard JSON report: {path}")
+        if report.portfolio_summary is None:
+            _fail(f"This report is too old to compare: {path}")
+        reports.append(report)
+    diff = compare_reports(*reports)
+    if diff.is_empty:
+        console.print("[green]Nothing changed.[/green]")
+        return
+    for label, value in (("Verdict", f"{diff.verdict_before} -> {diff.verdict_after}"), ("Trust score", f"{diff.trust_before} -> {diff.trust_after} ({diff.trust_change:+d})")):
+        console.print(f"{label}: [bold]{value}[/bold]")
+    if diff.gained_capabilities:
+        console.print(f"[yellow]Now does more:[/yellow] {', '.join(diff.gained_capabilities)}")
+    if diff.lost_capabilities:
+        console.print(f"[green]Now does less:[/green] {', '.join(diff.lost_capabilities)}")
+    for title, sign, findings in (("New", "+", diff.added), ("Resolved", "-", diff.resolved)):
+        if findings:
+            console.print(f"\n[bold]{title} ({len(findings)})[/bold]")
+            for finding in findings:
+                style = severity_style(finding.severity)
+                console.print(f"  {sign} [{style}]{finding.severity}[/{style}] {finding.id} {escape(finding.message)} [dim]{escape(finding.file)}:{finding.line}[/dim]")
+    if fail_on_new and any(severity_rank(f.severity) <= severity_rank("HIGH") for f in diff.added):
         raise typer.Exit(code=1)
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(8765, "--port", "-p", min=0, max=65535, help="Port on this computer; 0 picks a free one"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the dashboard in the default browser"),
+):
+    """
+    Start the local dashboard: scan from the browser and keep a history.
+    """
+    import webbrowser
+
+    from skillguard.web.server import Dashboard
+
+    try:
+        server = Dashboard(port)
+    except OSError as error:
+        _fail(f"Could not start on port {port}: {error.strerror or error}. Try another one with --port.")
+    console.print("[bold cyan]SkillGuard dashboard[/bold cyan] is running. Open this link to sign in:")
+    console.print(server.url, soft_wrap=True, highlight=False)
+    console.print(f"[dim]Scans are kept in {escape(str(server.store.directory))}. Press Ctrl+C to stop.[/dim]")
+    if open_browser:
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("Stopped.")
+    finally:
+        server.server_close()
+
 
 if __name__ == "__main__":
-    app()
+    sys.exit(app())

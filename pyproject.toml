@@ -1,21 +1,21 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "skillguard-oss"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Trust but Verify for AI Agent Skills, MCP Servers, and Plugins"
 readme = "README.md"
 authors = [
     { name = "Amrrish", email = "admin@example.com" }
 ]
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: System Administrators",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -28,19 +28,50 @@ dependencies = [
     "typer>=0.12.0",
     "rich>=13.7.0",
     "pydantic>=2.7.0",
-    "gitpython>=3.1.43",
 ]
+
+[project.optional-dependencies]
+claude = ["anthropic>=2"]
+dev = ["pytest>=8", "ruff>=0.12", "skillguard-oss[claude]"]
 
 [project.urls]
 Homepage = "https://github.com/CapedCrusader77/skillguard-oss"
 Issues = "https://github.com/CapedCrusader77/skillguard-oss/issues"
+Changelog = "https://github.com/CapedCrusader77/skillguard-oss/blob/main/CHANGELOG.md"
 
 [project.scripts]
 skillguard = "skillguard.app:app"
 
+[tool.setuptools.dynamic]
+version = { attr = "skillguard.__version__" }
+
 [tool.setuptools.packages.find]
 include = ["skillguard*"]
+
+[tool.setuptools.package-data]
+"skillguard.reports" = ["assets/*.css", "assets/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 160
+# The samples are unsafe on purpose.
+extend-exclude = ["demo"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM", "RUF"]
+ignore = [
+    "E501",    # Long lines are left to judgement.
+    "RUF001",  # Look-alike characters appear on purpose in detection rules and tests.
+    "RUF002",
+    "RUF003",
+    "SIM105",
+    "SIM905",
+    "UP042",   # str-based enums are part of the report format.
+]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument"]

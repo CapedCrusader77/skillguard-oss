@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from skillguard.analysis.claim_extractor import RuleBasedClaimExtractor
 from skillguard.analysis.runtime_capture import RuntimeCapture
 from skillguard.analysis.runtime_verification import verify_runtime
-from skillguard.core.github_scanner import clone_repository, cleanup_repository
+from skillguard.core.github_scanner import cleanup_repository, clone_repository
 
 
 def run_runtime_benchmark(urls: Iterable[str], output_path: str = "benchmark_results.json", timeout_seconds: float = 10.0) -> Path:
@@ -32,7 +32,7 @@ def run_runtime_benchmark(urls: Iterable[str], output_path: str = "benchmark_res
             "mismatch_types": [],
             "mismatch_count": 0,
         }
-        temp_dir_obj = tempfile.TemporaryDirectory(prefix="skillguard_benchmark_")
+        temp_dir_obj = tempfile.TemporaryDirectory(prefix="sg_bench_")
         try:
             try:
                 repo = clone_repository(url, temp_dir_obj.name)

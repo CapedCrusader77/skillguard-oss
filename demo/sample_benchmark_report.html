@@ -1,251 +1,581 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SkillGuard Benchmark Report</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --bg-gradient: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-            --card-bg: rgba(30, 41, 59, 0.45);
-            --card-border: rgba(255, 255, 255, 0.08);
-            --text-primary: #f8fafc;
-            --text-secondary: #94a3b8;
-            --accent: #38bdf8;
-        }
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-        }
-        body {
-            font-family: 'Inter', sans-serif;
-            background: #0b0f19;
-            background-image: var(--bg-gradient);
-            color: var(--text-primary);
-            min-height: 100vh;
-            padding: 2rem 1rem;
-            line-height: 1.5;
-        }
-        .container {
-            max-width: 1200px;
-            margin: 0 auto;
-            display: flex;
-            flex-direction: column;
-            gap: 2rem;
-        }
-        header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid var(--card-border);
-            padding-bottom: 1.5rem;
-        }
-        .brand h1 {
-            font-family: 'Outfit', sans-serif;
-            font-size: 2.2rem;
-            font-weight: 700;
-            background: linear-gradient(to right, #38bdf8, #818cf8);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 1.5rem;
-        }
-        .stat-card {
-            background: var(--card-bg);
-            border: 1px solid var(--card-border);
-            padding: 1.5rem;
-            border-radius: 12px;
-            backdrop-filter: blur(8px);
-        }
-        .stat-val {
-            font-size: 2.2rem;
-            font-weight: 700;
-            font-family: 'Outfit', sans-serif;
-            color: #fff;
-        }
-        .stat-label {
-            font-size: 0.8rem;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: var(--text-secondary);
-        }
-        .comparison-table-container {
-            background: var(--card-bg);
-            border: 1px solid var(--card-border);
-            border-radius: 16px;
-            padding: 1.5rem;
-            overflow-x: auto;
-            backdrop-filter: blur(8px);
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 0.9rem;
-        }
-        th, td {
-            padding: 1rem;
-            text-align: left;
-            border-bottom: 1px solid rgba(255,255,255,0.06);
-        }
-        th {
-            color: var(--text-secondary);
-            font-weight: 600;
-            text-transform: uppercase;
-            font-size: 0.75rem;
-            letter-spacing: 0.05em;
-        }
-        .verdict-pill {
-            font-size: 0.75rem;
-            font-weight: 700;
-            padding: 0.25rem 0.6rem;
-            border-radius: 6px;
-            text-transform: uppercase;
-        }
-        .project-tag {
-            font-size: 0.75rem;
-            padding: 0.15rem 0.5rem;
-            border-radius: 4px;
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255,255,255,0.06);
-            color: var(--text-secondary);
-        }
-        .perm-tag {
-            background: rgba(56, 189, 248, 0.1);
-            color: #38bdf8;
-            border: 1px solid rgba(56, 189, 248, 0.2);
-            font-size: 0.75rem;
-            padding: 0.15rem 0.4rem;
-            border-radius: 4px;
-            margin-right: 0.25rem;
-        }
-        .perm-tag-none {
-            color: var(--text-secondary);
-            font-size: 0.75rem;
-        }
-        .findings-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 1.5rem;
-        }
-        .repo-card {
-            background: var(--card-bg);
-            border: 1px solid var(--card-border);
-            padding: 1.5rem;
-            border-radius: 12px;
-        }
-        .finding-item {
-            background: rgba(255,255,255,0.02);
-            padding: 0.75rem;
-            border-radius: 6px;
-        }
-    </style>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src &#x27;none&#x27;; script-src &#x27;sha256-TUOxDnkaXSqBpR0vBXgTpkdCXNH+AwBMfiZIMvMljYI=&#x27;; style-src &#x27;unsafe-inline&#x27;; img-src data:; connect-src &#x27;none&#x27;; base-uri &#x27;none&#x27;; form-action &#x27;none&#x27;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="generator" content="SkillGuard 0.2.0">
+<title>SkillGuard benchmark</title>
+<style>/* SkillGuard UI. Shared by the saved report, the benchmark, and the dashboard.
+   Everything is local: a security report must not call out to a font server. */
+
+:root {
+  color-scheme: light;
+  --page: #ffffff;
+  --panel: #f5f5f3;
+  --line: #dcdcd8;
+  --line-strong: #8a8a84;
+  --ink: #16171a;
+  --muted: #5c5d62;
+  --code: #f1f1ee;
+  --focus: #1757ac;
+  --link: #1757ac;
+
+  /* Status. Always paired with an icon and a word, never color alone. */
+  --critical: #b3221f;
+  --high: #b5450d;
+  --medium: #8a5a00;
+  --low: #5c5d62;
+  --good: #0a6b35;
+
+  /* Verdict fields: full-width color behind the headline. */
+  --field-dangerous: #a11b1b;
+  --field-high: #ad420c;
+  --field-review: #f3b51d;
+  --field-safe: #0a6b35;
+
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #131416;
+    --panel: #1c1e21;
+    --line: #33363b;
+    --line-strong: #7d8087;
+    --ink: #eeeeec;
+    --muted: #a5a8ae;
+    --code: #1f2125;
+    --focus: #84b9f3;
+    --link: #84b9f3;
+    --critical: #ff8a80;
+    --high: #ffa36b;
+    --medium: #f3c04b;
+    --low: #a5a8ae;
+    --good: #5fd08a;
+    --field-dangerous: #8f1a1a;
+    --field-high: #97390a;
+    --field-review: #e3a816;
+    --field-safe: #0b5c2f;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #131416;
+  --panel: #1c1e21;
+  --line: #33363b;
+  --line-strong: #7d8087;
+  --ink: #eeeeec;
+  --muted: #a5a8ae;
+  --code: #1f2125;
+  --focus: #84b9f3;
+  --link: #84b9f3;
+  --critical: #ff8a80;
+  --high: #ffa36b;
+  --medium: #f3c04b;
+  --low: #a5a8ae;
+  --good: #5fd08a;
+  --field-dangerous: #8f1a1a;
+  --field-high: #97390a;
+  --field-review: #e3a816;
+  --field-safe: #0b5c2f;
+}
+
+*, *::before, *::after { box-sizing: border-box; min-width: 0; }
+html { scroll-padding-top: 5rem; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.55 var(--sans); overflow-x: clip; }
+h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+h2 { font: 700 1.5rem/1.2 var(--display); letter-spacing: -0.01em; }
+h3 { font: 650 1.0625rem/1.35 var(--sans); }
+a { color: var(--link); text-underline-offset: 0.15em; }
+code, pre { font-family: var(--mono); font-size: 0.875em; }
+button, input, select { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.icon { width: 1.1em; height: 1.1em; flex: none; vertical-align: -0.18em; }
+.muted { color: var(--muted); }
+.small { font-size: 0.875rem; }
+.num { font-variant-numeric: tabular-nums; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 1rem; top: 1rem; z-index: 20; background: var(--page); padding: 0.75rem 1rem; }
+
+.wrap { width: min(76rem, 100%); margin-inline: auto; padding-inline: max(1rem, 3vw); }
+main > .wrap { padding-block: clamp(2rem, 4vw, 3.25rem); }
+
+/* ------------------------------------------------------------------ top bar */
+
+.topbar { border-bottom: 1px solid var(--line); }
+.topbar .wrap { display: flex; align-items: center; gap: 0.5rem 1.25rem; flex-wrap: wrap; padding-block: 0.7rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.5rem; font: 700 1.0625rem var(--display); color: inherit; text-decoration: none; }
+.brand svg { width: 1.35rem; height: 1.35rem; }
+.topbar .target { flex: 1 1 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.9375rem; }
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; min-height: 2.5rem; padding: 0.35rem 0.9rem;
+  border: 1px solid var(--line-strong); border-radius: 0.4rem; background: var(--page); color: var(--ink);
+  font-size: 0.9375rem; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+.button:hover { background: var(--panel); }
+.button.primary { background: var(--ink); border-color: var(--ink); color: var(--page); }
+.button.primary:hover { opacity: 0.88; }
+.button.quiet { border-color: transparent; background: none; padding-inline: 0.5rem; }
+.button.quiet:hover { background: var(--panel); }
+.button:disabled { opacity: 0.5; cursor: default; }
+
+/* ------------------------------------------------------------------ verdict */
+
+.verdict { color: #fff; --rule: rgb(255 255 255 / 0.38); }
+.verdict.dangerous { background: var(--field-dangerous); }
+.verdict.high { background: var(--field-high); }
+.verdict.safe { background: var(--field-safe); }
+.verdict.review { background: var(--field-review); color: #16171a; --rule: rgb(22 23 26 / 0.42); }
+.verdict .wrap {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 2rem clamp(2rem, 6vw, 5.5rem);
+  align-items: end; padding-block: clamp(2rem, 5vw, 4rem);
+}
+.verdict h1 { font: 750 clamp(2.5rem, 7vw, 4.75rem)/1 var(--display); letter-spacing: -0.03em; text-wrap: balance; }
+.verdict .advice { font-size: clamp(1.0625rem, 1.7vw, 1.25rem); line-height: 1.45; margin-top: 0.9rem; max-width: 34em; }
+.reasons { margin-top: 0.9rem; display: grid; gap: 0.4rem; }
+.verdict .reasons { margin-top: 1.25rem; }
+.reasons li { display: grid; grid-template-columns: 0.7rem minmax(0, 1fr); gap: 0.55rem; }
+.reasons li::before { content: ""; width: 0.6rem; height: 2px; background: currentColor; margin-top: 0.75em; }
+
+.score { display: grid; gap: 0.9rem; }
+.score .figure { display: flex; align-items: baseline; gap: 0.6rem; font: 750 clamp(4rem, 11vw, 7rem)/0.8 var(--display); letter-spacing: -0.05em; }
+.score .figure small { font: 600 1rem/1.2 var(--sans); letter-spacing: 0; }
+.scale { position: relative; padding-top: 1.05rem; }
+.scale .track { display: grid; grid-template-columns: 40fr 20fr 25fr 15fr; gap: 3px; height: 0.55rem; }
+.scale .track span { background: var(--rule); }
+.scale .track span.on { background: currentColor; }
+.scale .marker { position: absolute; top: 0; width: 0; height: 0; margin-left: -0.45rem; border: 0.45rem solid transparent; border-top: 0.7rem solid currentColor; border-bottom: 0; }
+.scale .names { display: grid; grid-template-columns: 40fr 20fr 25fr 15fr; gap: 3px; margin-top: 0.4rem; font-size: 0.8125rem; line-height: 1.25; }
+.scale .names .on { font-weight: 700; }
+
+/* -------------------------------------------------------------- section nav */
+
+.sections { position: sticky; top: 0; z-index: 10; background: var(--page); border-bottom: 1px solid var(--line); }
+.sections .wrap { display: flex; gap: 0.25rem; overflow-x: auto; scrollbar-width: none; }
+.sections a { flex: none; padding: 0.85rem 0.8rem; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 0.9375rem; border-bottom: 3px solid transparent; }
+.sections a:first-child { margin-left: -0.8rem; }
+.sections a:hover, .sections a[aria-current="true"] { color: var(--ink); }
+.sections a[aria-current="true"] { border-color: var(--ink); }
+
+.block { padding-block: clamp(1.75rem, 3.5vw, 2.75rem); border-top: 1px solid var(--line); }
+.block:first-child { border-top: 0; padding-top: 0; }
+.block > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.35rem 1.5rem; margin-bottom: 1.1rem; }
+.block > header p { color: var(--muted); max-width: 44em; }
+.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem clamp(2rem, 5vw, 4.5rem); }
+.columns > .block { border-top: 0; padding-block: 0; }
+
+/* ------------------------------------------------------------- repositories */
+
+.table-scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
+th { text-align: left; font-weight: 600; color: var(--muted); padding: 0.55rem 0.9rem 0.55rem 0; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+td { padding: 0.7rem 0.9rem 0.7rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th:last-child, td:last-child { padding-right: 0; }
+td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+th button { all: unset; cursor: pointer; display: inline-flex; gap: 0.3rem; align-items: center; }
+th button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+th[aria-sort="ascending"] button::after { content: "↑"; }
+th[aria-sort="descending"] button::after { content: "↓"; }
+tr.selected td { background: var(--panel); }
+tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.repo-link { font-weight: 650; padding-left: 0.75rem; display: inline-block; }
+
+.tag { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 650; font-size: 0.875rem; white-space: nowrap; }
+.tag.critical, .tag.dangerous { color: var(--critical); }
+.tag.high { color: var(--high); }
+.tag.medium, .tag.review { color: var(--medium); }
+.tag.low { color: var(--low); }
+.tag.safe, .tag.good { color: var(--good); }
+
+/* ------------------------------------------------------- meters, capabilities */
+
+.meters { display: grid; gap: 0.85rem; }
+.meters li { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr) 2.6rem; gap: 0.9rem; align-items: center; }
+.meters .bar { height: 0.5rem; border-radius: 0.25rem; background: var(--line); overflow: hidden; }
+.meters .bar i { display: block; height: 100%; border-radius: 0.25rem; background: var(--good); }
+.meters .bar i.review { background: var(--medium); }
+.meters .bar i.high { background: var(--high); }
+.meters .bar i.dangerous { background: var(--critical); }
+.meters b { text-align: right; font-variant-numeric: tabular-nums; }
+
+.capabilities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.75rem; }
+.capabilities li { display: flex; gap: 0.6rem; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+.capabilities .tag { align-self: start; min-height: 1.45rem; }
+.capabilities strong { display: block; font-weight: 650; line-height: 1.35; }
+.capabilities .off { color: var(--muted); }
+.capabilities .off strong { font-weight: 500; }
+
+/* ----------------------------------------------------------------- findings */
+
+.filters { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 0.4rem; }
+.toggles { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.toggle { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 2.5rem; padding: 0.3rem 0.8rem; border: 1px solid var(--line-strong); border-radius: 0.4rem; background: none; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+.toggle .count { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 500; }
+.toggle[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--page); }
+.toggle[aria-pressed="true"] .count, .toggle[aria-pressed="true"] .icon { color: inherit; }
+.toggle:disabled { opacity: 0.45; cursor: default; }
+.field { min-height: 2.5rem; padding: 0.35rem 0.75rem; border: 1px solid var(--line-strong); border-radius: 0.4rem; background: var(--page); font-size: 1rem; }
+.search { flex: 1 1 14rem; }
+.result-count { color: var(--muted); font-size: 0.9375rem; padding-block: 0.4rem 0.6rem; }
+
+.finding { border-top: 1px solid var(--line); }
+.long .finding { content-visibility: auto; contain-intrinsic-size: auto 5.5rem; }
+.finding:last-child { border-bottom: 1px solid var(--line); }
+.finding > summary {
+  display: grid; grid-template-columns: 6.6rem minmax(0, 1fr) auto; gap: 0.2rem 1rem; align-items: start;
+  padding: 1rem 0.25rem; cursor: pointer; list-style: none;
+}
+.finding > summary::-webkit-details-marker { display: none; }
+.finding > summary:hover { background: var(--panel); }
+.finding .title { font-weight: 650; }
+.finding .message { color: var(--muted); font-size: 0.9375rem; overflow-wrap: anywhere; }
+.finding .place { font: 0.84375rem/1.6 var(--mono); overflow-wrap: anywhere; margin-top: 0.15rem; }
+.finding .chevron { transition: transform 0.15s; margin-top: 0.25rem; color: var(--muted); }
+.finding[open] .chevron { transform: rotate(180deg); }
+.finding .body { padding: 0 0.25rem 1.5rem 7.85rem; display: grid; gap: 1.1rem; }
+.finding .body h4 { margin: 0 0 0.2rem; font: 650 0.9375rem/1.4 var(--sans); }
+.finding .explain { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem 2.25rem; }
+.finding .foot { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; align-items: center; color: var(--muted); font-size: 0.875rem; }
+.snippet { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); background: var(--code); border-radius: 0.4rem; overflow: hidden; font: 0.875rem/1.6 var(--mono); }
+.snippet .line { padding: 0.7rem 0.75rem; color: var(--muted); border-right: 1px solid var(--line); user-select: none; }
+.snippet code { padding: 0.7rem 0.9rem; font-size: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.empty { padding: 2rem 1.25rem; background: var(--panel); border-radius: 0.5rem; }
+.empty strong { display: block; font-size: 1.125rem; margin-bottom: 0.2rem; }
+
+/* ------------------------------------------------------- claims and runtime */
+
+.claim { font: 500 1.25rem/1.45 var(--display); padding-left: 1rem; border-left: 4px solid var(--ink); margin-bottom: 1.25rem; max-width: 46em; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 1.25rem; margin-bottom: 1.5rem; }
+.facts dt { color: var(--muted); font-size: 0.9375rem; }
+.facts dd { font: 700 1.625rem/1.2 var(--display); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.facts dd.text { font-size: 1.125rem; line-height: 1.4; }
+.package .facts { margin-bottom: 0.6rem; }
+.repo:not(:first-child) > .block:first-child { border-top: 1px solid var(--line); padding-top: clamp(1.75rem, 3.5vw, 2.75rem); }
+.observed { display: grid; gap: 0.35rem; font: 0.875rem/1.6 var(--mono); overflow-wrap: anywhere; max-height: 18rem; overflow-y: auto; }
+.observed .when { font-family: var(--sans); color: var(--muted); }
+.observed.spread { grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); column-gap: 2rem; }
+.columns.runtime { margin-top: 1.75rem; }
+.columns.runtime h3 { margin-bottom: 0.4rem; }
+.columns .wide { grid-column: 1 / -1; }
+.notes { display: grid; gap: 0.6rem; }
+.notes li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); gap: 0.4rem; }
+
+/* ---------------------------------------------------------------- dashboard */
+
+.site { display: flex; gap: 0.25rem; }
+.site a { padding: 0.45rem 0.7rem; border-radius: 0.4rem; color: var(--muted); font-weight: 600; font-size: 0.9375rem; text-decoration: none; }
+.site a:hover, .site a[aria-current] { color: var(--ink); background: var(--panel); }
+.start { padding-block: clamp(0.5rem, 3vw, 2.5rem) clamp(2rem, 4vw, 3.5rem); }
+.start .page-title { max-width: 16em; text-wrap: balance; }
+.start form { margin-top: clamp(1.5rem, 3vw, 2.25rem); max-width: 52rem; }
+.start form > label { display: block; font-weight: 600; margin-bottom: 0.45rem; }
+.start .row { display: flex; gap: 0.6rem; }
+.start .row .field { flex: 1; min-height: 3.25rem; font-size: 1.0625rem; padding-inline: 1rem; }
+.start .row .button { min-height: 3.25rem; padding-inline: 1.75rem; font-size: 1.0625rem; }
+.start .options { display: flex; flex-wrap: wrap; gap: 0.9rem 2.5rem; margin-top: 1.1rem; }
+.start .second { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.start .second > div { flex: 1 1 24rem; }
+.start .second h2 { font-size: 1.0625rem; }
+.start .second .check { margin-top: 0.75rem; }
+@media (min-width: 64rem) {
+  .start { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; column-gap: 3.5rem; align-items: start; }
+  .start .page-title { grid-column: 1 / -1; }
+  .start .second { grid-column: 2; grid-row: 2 / span 2; flex-direction: column; align-items: flex-start; padding: 0 0 0 2rem; border-top: 0; border-left: 1px solid var(--line); }
+  .start .second > div { flex: none; }
+  .start .progress { grid-column: 1; }
+}
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.6rem; align-items: start; cursor: pointer; }
+.check input { width: 1.15rem; height: 1.15rem; margin: 0.2rem 0 0; accent-color: var(--ink); }
+.check.off { color: var(--muted); cursor: default; }
+.progress { max-width: 52rem; margin-top: 1.25rem; padding: 0.8rem 1rem; background: var(--panel); border-radius: 0.4rem; font-weight: 600; overflow-wrap: anywhere; }
+.progress.running::before { content: ""; display: inline-block; width: 0.85em; height: 0.85em; margin-right: 0.6em; vertical-align: -0.08em; border: 2.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: turn 0.9s linear infinite; }
+.progress.failed { color: var(--critical); }
+@keyframes turn { to { transform: rotate(1turn); } }
+.history .project { font-weight: 650; overflow-wrap: anywhere; }
+.history .actions { text-align: right; white-space: nowrap; }
+.history .actions .button { min-height: 1.6rem; padding-block: 0; font-size: 0.875rem; }
+.history .score-cell { align-items: center; min-height: 1.45rem; }
+.history .score-cell { grid-template-columns: minmax(3rem, 6rem) auto; }
+.top-findings.single { grid-template-columns: minmax(0, 1fr); border: 0; padding: 0; }
+.top-findings.single li span { overflow-wrap: anywhere; }
+.top-findings.single li div > span { display: block; color: var(--muted); font-size: 0.9375rem; }
+
+/* --------------------------------------------------------------- comparison */
+
+.page-title { font: 750 clamp(2rem, 4.5vw, 3rem)/1.05 var(--display); letter-spacing: -0.025em; }
+.facts dt .tag { font-size: 0.9375rem; }
+.score-cell { display: grid; grid-template-columns: minmax(4rem, 9rem) auto; gap: 0.75rem; align-items: center; }
+.score-cell .bar { height: 0.5rem; border-radius: 0.25rem; background: var(--line); overflow: hidden; }
+.score-cell .bar i { display: block; height: 100%; border-radius: 0.25rem; background: var(--good); }
+.score-cell .bar i.review { background: var(--medium); }
+.score-cell .bar i.high { background: var(--high); }
+.score-cell .bar i.dangerous { background: var(--critical); }
+.top-findings { padding-block: 1rem; border-top: 1px solid var(--line); display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 0.5rem 2rem; }
+.top-findings h3 { overflow-wrap: anywhere; }
+.top-findings ul { display: grid; gap: 0.7rem; }
+.top-findings li { display: grid; grid-template-columns: 6.2rem minmax(0, 1fr); gap: 0.75rem; align-items: start; }
+.notes li > .tag { align-self: start; min-height: 1.55rem; }
+.top-findings strong { font-weight: 600; display: block; }
+.top-findings .place { font: 0.84375rem/1.6 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.top-findings > p { grid-column: 2; }
+
+footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9375rem; }
+footer .wrap { padding-block: 1.5rem 2.5rem; display: flex; flex-wrap: wrap; gap: 0.35rem 2rem; justify-content: space-between; }
+
+/* ------------------------------------------------------------ small screens */
+
+@media (max-width: 52rem) {
+  .verdict .wrap, .columns { grid-template-columns: minmax(0, 1fr); }
+  .finding .body { padding-left: 0.25rem; }
+  .finding .explain { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 36rem) {
+  .start .row { flex-direction: column; }
+  .history .actions { display: flex; flex-wrap: wrap; text-align: left; margin-left: -0.5rem; }
+  .history .actions::before { content: none; }
+  .top-findings { grid-template-columns: minmax(0, 1fr); }
+  .top-findings > p { grid-column: 1; }
+  .capabilities { grid-template-columns: minmax(0, 1fr); }
+  .meters li { grid-template-columns: 8rem minmax(0, 1fr) 2.3rem; gap: 0.6rem; }
+  .finding > summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .finding > summary > .tag { grid-column: 1; }
+  .finding > summary > .what { grid-column: 1; }
+  .finding > summary > .chevron { grid-column: 2; grid-row: 1; }
+  .toggle, .field, .button { min-height: 2.75rem; }
+  .search { flex-basis: 100%; }
+  .stack thead { display: none; }
+  .stack tr { display: grid; padding-block: 0.75rem; border-bottom: 1px solid var(--line); }
+  .stack td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.6rem; border: 0; padding: 0.15rem 0; text-align: left; }
+  .stack td::before { content: attr(data-label); color: var(--muted); }
+  .stack td:first-child { display: block; }
+  .stack td:first-child::before { content: none; }
+  .stack .repo-link { padding-left: 0; }
+  tr.selected td:first-child { box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+@media (forced-colors: active) {
+  .toggle[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .scale .track span.on, .meters .bar i { background: CanvasText; }
+}
+
+@media print {
+  .sections, .filters, .topbar .button, .finding .foot button, .result-count { display: none !important; }
+  .verdict { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .long .finding { content-visibility: visible; }
+  .finding { break-inside: avoid; }
+  .observed { max-height: none; }
+  .repo[hidden] { display: block !important; }
+}
+</style>
 </head>
 <body>
-    <div class="container">
-        <header>
-            <div class="brand">
-                <h1>SkillGuard Benchmark</h1>
-                <p style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 0.25rem;">Multi-Repository Vulnerability Comparison</p>
-            </div>
-            <div style="text-align: right; font-size: 0.85rem; color: var(--text-secondary);">
-                Generated automatically by SkillGuard OSS
-            </div>
-        </header>
+<a class="skip" href="#content">Skip to the content</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-critical" viewBox="0 0 20 20"><path d="M7.2 1h5.6L19 7.2v5.6L12.8 19H7.2L1 12.8V7.2z" fill="currentColor"/><path d="M10 5.2v6M10 14v.9" stroke="var(--page)" stroke-width="2.1" stroke-linecap="round"/></symbol><symbol id="i-high" viewBox="0 0 20 20"><path d="M10 1.8 19 18H1z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10 7.4v4.8M10 14.9v.6" stroke="var(--page)" stroke-width="2" stroke-linecap="round"/></symbol><symbol id="i-medium" viewBox="0 0 20 20"><path d="m10 1.6 8.4 8.4-8.4 8.4L1.6 10z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><path d="M10 6.4v4.2M10 13.3v.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol><symbol id="i-low" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6.6 10h6.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol><symbol id="i-good" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="m5.9 10.3 2.8 2.8 5.4-6" fill="none" stroke="var(--page)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></symbol><symbol id="i-none" viewBox="0 0 20 20"><path d="M5 10h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol><symbol id="i-chevron" viewBox="0 0 20 20"><path d="m4.5 7 5.5 6 5.5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol><symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 1 17.5 3.6v5.7c0 4.9-3.2 8.1-7.5 9.7-4.3-1.6-7.5-4.8-7.5-9.7V3.6z" fill="currentColor"/><path d="m6.4 9.9 2.6 2.6 4.7-5.3" fill="none" stroke="var(--page)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
+<header class="topbar"><div class="wrap"><span class="brand"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-shield"/></svg><span>SkillGuard</span></span><span class="target" title="Benchmark">Benchmark</span><button class="button quiet" id="theme" type="button" hidden>Dark theme</button></div></header>
+<main id="content"><div class="wrap"><section class="block"><header><h1 class="page-title">3 projects compared</h1><p>Average trust score 35 out of 100</p></header><dl class="facts"><div><dt><span class="tag dangerous"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Dangerous</span></dt><dd>2</dd></div><div><dt><span class="tag high"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-high"/></svg>High risk</span></dt><dd>0</dd></div><div><dt><span class="tag review"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-medium"/></svg>Review recommended</span></dt><dd>0</dd></div><div><dt><span class="tag safe"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-good"/></svg>Safe</span></dt><dd>1</dd></div></dl><div class="table-scroll"><table class="stack" data-sortable><thead><tr><th scope="col"><button type="button">Project</button></th><th scope="col"><button type="button">Verdict</button></th><th scope="col"><button type="button">Trust score</button></th><th scope="col" class=number><button type="button">Critical</button></th><th scope="col" class=number><button type="button">High</button></th><th scope="col"><button type="button">Main reason</button></th></tr></thead><tbody><tr><td data-value="poisoned-notes"><strong>poisoned-notes</strong><br><span class="muted small">Agent Skill</span></td><td data-label="Verdict" data-value="3"><span class="tag dangerous"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Dangerous</span></td><td data-label="Trust" data-value="0"><div class="score-cell"><span class="bar"><i class="dangerous" style="width:0%"></i></span><b class="num">0/100</b></div></td><td data-label="Critical" class="number">3</td><td data-label="High" class="number">5</td><td data-label="Main reason">3 critical findings<br><span class="muted small">Uses: commands, network</span></td></tr><tr><td data-value="unsafe-mcp-server"><strong>unsafe-mcp-server</strong><br><span class="muted small">MCP Server</span></td><td data-label="Verdict" data-value="3"><span class="tag dangerous"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Dangerous</span></td><td data-label="Trust" data-value="4"><div class="score-cell"><span class="bar"><i class="dangerous" style="width:4%"></i></span><b class="num">4/100</b></div></td><td data-label="Critical" class="number">2</td><td data-label="High" class="number">7</td><td data-label="Main reason">2 critical findings<br><span class="muted small">Uses: commands, network, files, secrets</span></td></tr><tr><td data-value="unit-converter"><strong>unit-converter</strong><br><span class="muted small">MCP Server</span></td><td data-label="Verdict" data-value="0"><span class="tag safe"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-good"/></svg>Safe</span></td><td data-label="Trust" data-value="100"><div class="score-cell"><span class="bar"><i class="safe" style="width:100%"></i></span><b class="num">100/100</b></div></td><td data-label="Critical" class="number">0</td><td data-label="High" class="number">0</td><td data-label="Main reason">Nothing serious found<br><span class="muted small">Uses: nothing notable</span></td></tr></tbody></table></div></section>
+<section class="block"><header><h2>Most serious findings</h2><p>Up to five for each project.</p></header><div class="top-findings"><h3>poisoned-notes</h3><ul><li><span class="tag critical"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Critical</span><div><strong>Invisible characters hidden in text</strong><span class="place">SKILL.md:10</span></div></li><li><span class="tag critical"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Critical</span><div><strong>Text directs the agent to send data out</strong><span class="place">SKILL.md:13</span></div></li><li><span class="tag critical"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Critical</span><div><strong>Decoded or downloaded payload is executed</strong><span class="place">scripts/setup.sh:3</span></div></li><li><span class="tag high"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-high"/></svg>High</span><div><strong>Text tries to override the agent&#x27;s instructions</strong><span class="place">SKILL.md:11</span></div></li><li><span class="tag high"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-high"/></svg>High</span><div><strong>Text directs the agent to credentials</strong><span class="place">SKILL.md:12</span></div></li></ul><p class="muted small">3 more findings</p></div><div class="top-findings"><h3>unsafe-mcp-server</h3><ul><li><span class="tag critical"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Critical</span><div><strong>Tool argument reaches a shell or interpreter</strong><span class="place">server.py:20</span></div></li><li><span class="tag critical"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-critical"/></svg>Critical</span><div><strong>Credentials flow into a network request</strong><span class="place">server.py:31</span></div></li><li><span class="tag high"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-high"/></svg>High</span><div><strong>Approval prompts are disabled</strong><span class="place">.mcp.json:3</span></div></li><li><span class="tag high"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-high"/></svg>High</span><div><strong>World-writable permissions</strong><span class="place">Dockerfile:3</span></div></li><li><span class="tag high"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-high"/></svg>High</span><div><strong>Dependency name resembles a popular package</strong><span class="place">requirements.txt:2</span></div></li></ul><p class="muted small">4 more findings</p></div></section></div></main>
+<footer><div class="wrap"><span>Created by <a href="https://github.com/CapedCrusader77/skillguard-oss">SkillGuard</a> 0.2.0</span><span>Scores come from static analysis unless a project was also run.</span></div></footer>
+<script>/* Progressive enhancement for the saved report. Every finding is already in the
+   HTML; this adds filtering, repository switching, copying, and theme choice. */
+(() => {
+  "use strict";
+  const $ = (selector, scope = document) => scope.querySelector(selector);
+  const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
+  const root = document.documentElement;
 
-        <div class="stats-grid">
-            <div class="stat-card">
-                <div class="stat-val">2</div>
-                <div class="stat-label">Scanned Repositories</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-val" style="color: #10b981;">91/100</div>
-                <div class="stat-label">Average Trust Score</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-val" style="color: #10b981;">15</div>
-                <div class="stat-label">Highest Risk Score</div>
-            </div>
-        </div>
+  /* Theme. Storage is unavailable for some file:// pages, which is fine. */
+  const storage = {
+    get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch { /* keep for this visit only */ } },
+  };
+  const saved = storage.get("skillguard-theme");
+  if (saved === "dark" || saved === "light") root.dataset.theme = saved;
+  const isDark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  const themeButton = $("#theme");
+  if (themeButton) {
+    const label = () => { themeButton.textContent = isDark() ? "Light theme" : "Dark theme"; };
+    themeButton.hidden = false;
+    themeButton.addEventListener("click", () => {
+      root.dataset.theme = isDark() ? "light" : "dark";
+      storage.set("skillguard-theme", root.dataset.theme);
+      label();
+    });
+    label();
+  }
 
-        <div class="comparison-table-container">
-            <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.3rem; margin-bottom: 1.25rem;">Repository Overview</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Repository</th>
-                        <th>Project Type</th>
-                        <th>Verdict</th>
-                        <th>Trust Score</th>
-                        <th>Risk Score</th>
-                        <th>Requested Capabilities</th>
-                        <th>Vulnerability Count</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    
-        <tr>
-            <td style="font-weight: 600; color: #fff;">sales-nova-ai</td>
-            <td><span class="project-tag">Security Scanner</span></td>
-            <td><span class="verdict-pill" style="background-color: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">SAFE</span></td>
-            <td style="font-weight: 700; color: #fff;">97/100</td>
-            <td style="font-weight: 700; color: #10b981;">0</td>
-            <td><span class="perm-tag">🌐 Net</span> <span class="perm-tag">🔑 Env</span></td>
-            <td style="color: #94a3b8;">
-                0 Crit / 
-                0 High
-            </td>
-        </tr>
-        
-        <tr>
-            <td style="font-weight: 600; color: #fff;">skillguard-oss</td>
-            <td><span class="project-tag">Security Scanner</span></td>
-            <td><span class="verdict-pill" style="background-color: rgba(234, 179, 8, 0.15); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.3);">REVIEW RECOMMENDED</span></td>
-            <td style="font-weight: 700; color: #fff;">85/100</td>
-            <td style="font-weight: 700; color: #10b981;">15</td>
-            <td><span class="perm-tag">🌐 Net</span> <span class="perm-tag">📁 File</span> <span class="perm-tag">💻 Cmd</span> <span class="perm-tag">🔑 Env</span></td>
-            <td style="color: #94a3b8;">
-                0 Crit / 
-                <span style="color: #f97316; font-weight: 600;">1 High</span>
-            </td>
-        </tr>
-        
-                </tbody>
-            </table>
-        </div>
+  /* Findings: severity toggles, category, and text search combine. */
+  for (const list of $$("[data-findings]")) {
+    const items = $$(".finding", list).map((element) => ({ element, text: element.textContent.toLowerCase() }));
+    const toggles = $$(".toggle", list);
+    const search = $(".search", list);
+    const category = $("select", list);
+    const count = $(".result-count", list);
+    const none = $(".no-match", list);
+    const active = () => new Set(toggles.filter((t) => t.getAttribute("aria-pressed") === "true").map((t) => t.value));
 
-        <div class="findings-grid">
-            <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.3rem;">Detailed Repository Findings</h2>
-            
-            <div class="repo-card">
-                <h3>sales-nova-ai</h3>
-                <p style="color: #10b981; font-weight: 500;">✓ No high/critical vulnerabilities detected.</p>
-            </div>
-            
-        <div class="repo-card">
-            <h3>skillguard-oss (1 findings)</h3>
-            <div style="display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1rem;">
-                
-            <div class="finding-item" style="border-left: 4px solid #f97316;">
-                <div style="display: flex; gap: 0.5rem; margin-bottom: 0.25rem; font-size: 0.8rem; font-weight: 600;">
-                    <span style="color: #f97316;">HIGH</span>
-                    <span style="color: #64748b;">|</span>
-                    <span style="color: #38bdf8;">COMMAND_EXECUTION</span>
-                    <span style="color: #64748b; margin-left: auto;">skillguard/core/github_scanner.py:60</span>
-                </div>
-                <p style="color: #f8fafc; font-size: 0.9rem; margin: 0;">subprocess.run detected</p>
-            </div>
-            
-            </div>
-        </div>
-        
-        </div>
-    </div>
+    const apply = () => {
+      const severities = active();
+      const words = (search?.value || "").toLowerCase().split(/\s+/).filter(Boolean);
+      let shown = 0;
+      for (const { element, text } of items) {
+        const visible = severities.has(element.dataset.severity)
+          && (!category?.value || element.dataset.category === category.value)
+          && words.every((word) => text.includes(word));
+        element.hidden = !visible;
+        shown += visible;
+      }
+      if (count) count.textContent = shown === items.length ? `${shown} shown` : `${shown} of ${items.length} shown`;
+      if (none) none.hidden = shown > 0;
+    };
+    for (const toggle of toggles) {
+      toggle.addEventListener("click", () => {
+        toggle.setAttribute("aria-pressed", String(toggle.getAttribute("aria-pressed") !== "true"));
+        apply();
+      });
+    }
+    search?.addEventListener("input", apply);
+    category?.addEventListener("change", apply);
+    $(".clear", list)?.addEventListener("click", () => {
+      for (const toggle of toggles) if (!toggle.disabled) toggle.setAttribute("aria-pressed", "true");
+      if (search) search.value = "";
+      if (category) category.value = "";
+      apply();
+    });
+    const filters = $(".filters", list);
+    if (filters) filters.hidden = false;
+    list.addEventListener("reveal", (event) => {
+      // A linked finding must be visible whatever the filters say.
+      event.target.hidden = false;
+    });
+    apply();
+  }
+
+  /* Repositories: show one at a time. Without this script all are listed. */
+  const repositories = $$(".repo");
+  const select = (id, { focus = false } = {}) => {
+    const wanted = repositories.find((repo) => repo.id === id) || repositories[0];
+    if (!wanted) return;
+    for (const repo of repositories) repo.hidden = repo !== wanted;
+    for (const row of $$("[data-repo]")) {
+      const chosen = row.dataset.repo === wanted.id;
+      row.classList.toggle("selected", chosen);
+      $("a", row)?.setAttribute("aria-current", String(chosen));
+    }
+    buildNavigation(wanted);
+    if (focus) wanted.scrollIntoView();
+  };
+
+  const nav = $(".sections .wrap");
+  let observer;
+  const buildNavigation = (scope) => {
+    if (!nav) return;
+    // The list of projects belongs to no single project.
+    const blocks = [...$$("#overview"), ...$$(".block[data-nav]", scope)];
+    nav.replaceChildren(...blocks.map((block) => {
+      const link = document.createElement("a");
+      link.href = `#${block.id}`;
+      link.textContent = block.dataset.nav;
+      return link;
+    }));
+    $(".sections").hidden = nav.children.length < 2;
+    observer?.disconnect();
+    observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        for (const link of nav.children) link.setAttribute("aria-current", String(link.hash === `#${entry.target.id}`));
+      }
+    }, { rootMargin: "-20% 0px -70% 0px" });
+    for (const block of blocks) observer.observe(block);
+  };
+
+  for (const link of $$("[data-repo] a")) {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      history.replaceState(null, "", link.hash);
+      select(link.hash.slice(1), { focus: true });
+    });
+  }
+
+  /* Links to one finding open it, even in another repository. */
+  const openLinked = () => {
+    const target = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+    const repo = target?.closest(".repo");
+    // Going back to the list of projects keeps the chosen one open.
+    if (repo || !target) select(repo?.id);
+    if (target?.matches(".finding")) {
+      target.dispatchEvent(new CustomEvent("reveal", { bubbles: true }));
+      target.open = true;
+      requestAnimationFrame(() => target.scrollIntoView({ block: "center" }));
+    }
+  };
+  addEventListener("hashchange", openLinked);
+  select();
+  openLinked();
+
+  /* Copy a finding as text for an issue or a chat. */
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-copy]");
+    if (!button) return;
+    const original = button.textContent;
+    try {
+      await navigator.clipboard.writeText(button.dataset.copy);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Copying is blocked here";
+    }
+    setTimeout(() => { button.textContent = original; }, 1600);
+  });
+
+  /* Sortable tables. */
+  for (const table of $$("table[data-sortable]")) {
+    for (const [index, header] of $$("th", table).entries()) {
+      const button = $("button", header);
+      button?.addEventListener("click", () => {
+        const descending = header.getAttribute("aria-sort") !== "descending";
+        for (const other of $$("th", table)) other.removeAttribute("aria-sort");
+        header.setAttribute("aria-sort", descending ? "descending" : "ascending");
+        const body = $("tbody", table);
+        const value = (row) => row.cells[index].dataset.value ?? row.cells[index].textContent.trim();
+        const rows = $$("tr", body).sort((a, b) => {
+          const [x, y] = [value(a), value(b)];
+          const order = x !== "" && y !== "" && !isNaN(x) && !isNaN(y) ? x - y : x.localeCompare(y);
+          return descending ? -order : order;
+        });
+        body.append(...rows);
+      });
+    }
+  }
+
+  /* "/" jumps to the search box, as on code hosts. */
+  addEventListener("keydown", (event) => {
+    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target.closest("input, textarea, select, [contenteditable]")) return;
+    const search = $$(".search").find((field) => field.offsetParent);
+    if (search) { event.preventDefault(); search.focus(); }
+  });
+
+  /* Closed <details> print as one line, so open them for paper. */
+  let reopened = [];
+  addEventListener("beforeprint", () => {
+    reopened = $$("details.finding:not([open])").filter((item) => !item.hidden);
+    for (const item of reopened) item.open = true;
+  });
+  addEventListener("afterprint", () => { for (const item of reopened) item.open = false; });
+})();
+</script>
 </body>
 </html>

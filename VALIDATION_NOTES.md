@@ -1,5 +1,8 @@
 # Validation Notes: Runtime Verification Smoke Benchmark
 
+> A record of how one false positive was found and fixed in version 0.1. The filter rules have been refined since; the
+> current ones are in `skillguard/analysis/runtime_capture.py`.
+
 ## 1. Target Repository Inspected
 - **Repository:** [`modelcontextprotocol/quickstart-resources`](https://github.com/modelcontextprotocol/quickstart-resources)
 - **Target Entrypoint Selected:** `weather-server-python/weather.py`

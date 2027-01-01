@@ -1,5 +1,6 @@
-from typing import List, Set
-from skillguard.analysis.models import EvaluationReport, ProjectClaims, BehaviorProfile, ClaimedCategory
+
+from skillguard.analysis.models import BehaviorProfile, ClaimedCategory, EvaluationReport, ProjectClaims
+from skillguard.core.credentials import is_common_variable
 
 ALLOWED_BEHAVIORS = {
     ClaimedCategory.WEATHER: {"network_access"},
@@ -22,22 +23,36 @@ ALLOWED_BEHAVIORS = {
 
 class TrustEvaluator:
     def evaluate(self, claims: ProjectClaims, behavior: BehaviorProfile) -> EvaluationReport:
-        expected: Set[str] = set()
+        expected: set[str] = set()
         for cat in claims.categories:
             allowed = ALLOWED_BEHAVIORS.get(cat, set())
             expected.update(allowed)
 
-        mismatches: List[str] = []
+        mismatches: list[str] = []
         deductions = 0
 
         # Check mismatches
-        if behavior.filesystem_access and "filesystem_access" not in expected:
+        if behavior.filesystem_access and ("filesystem_access" not in expected or claims.denies_files):
             mismatches.append("Undeclared filesystem access")
             deductions += 30
 
-        if behavior.credential_access and "credential_access" not in expected:
+        # An API client that documents WEATHER_API_KEY has declared that it uses it.
+        undocumented = [
+            name for name in behavior.credential_variables
+            # A bundle can leave only the end of a name: "_API_TOKEN" or "API_KEY".
+            if not any(known == name or known.endswith(f"_{name.lstrip('_')}") for known in claims.documented_variables)
+        ]
+        names_known = behavior.only_reads_variables and bool(behavior.credential_variables)
+        if behavior.credential_access and "credential_access" not in expected and not (names_known and not undocumented):
             mismatches.append("Undeclared credential access")
-            deductions += 30
+            # An unmentioned setting of its own is untidy. Reading keys that
+            # belong to other programs, or files that hold them, is not.
+            own_settings = names_known and not any(is_common_variable(name) for name in undocumented)
+            deductions += 10 if own_settings else 30
+
+        if behavior.command_execution and claims.declares_commands is False:
+            mismatches.append("Undeclared command execution")
+            deductions += 25
 
         if behavior.browser_automation and "browser_automation" not in expected:
             mismatches.append("Undeclared browser automation")
@@ -51,7 +66,7 @@ class TrustEvaluator:
             mismatches.append("Undeclared email usage")
             deductions += 20
 
-        if behavior.network_access and "network_access" not in expected:
+        if behavior.network_access and ("network_access" not in expected or claims.denies_network):
             mismatches.append("Undeclared network access")
             deductions += 20
 
@@ -69,6 +84,7 @@ class TrustEvaluator:
         return EvaluationReport(
             claimed_purpose=claims.claimed_purpose,
             claimed_categories=claims.categories,
+            undocumented_variables=undocumented if "Undeclared credential access" in mismatches else [],
             observed_behavior=behavior,
             mismatches=mismatches,
             trust_score=trust_score,

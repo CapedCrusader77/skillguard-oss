@@ -1,10 +1,11 @@
-import pytest
 from pathlib import Path
+
 from typer.testing import CliRunner
+
 from skillguard.app import app
-from skillguard.models.report import RepositoryReport, PermissionLevel, PermissionFootprint
-from skillguard.models.risk import RiskLevel
 from skillguard.core.trust_score import TrustScoreReport
+from skillguard.models.report import PermissionFootprint, PermissionLevel, RepositoryReport
+from skillguard.models.risk import RiskLevel
 from skillguard.reports.benchmark_report import write_benchmark_report
 
 runner = CliRunner()
@@ -84,8 +85,8 @@ def test_benchmark_html_report_generation(tmp_path: Path):
     assert "test-repo-2" in content
     assert "95/100" in content
     assert "85/100" in content
-    assert "SAFE" in content
-    assert "REVIEW RECOMMENDED" in content
+    assert "Safe" in content
+    assert "Review recommended" in content
 
 def test_benchmark_cli_no_urls_file(tmp_path: Path):
     result = runner.invoke(app, ["benchmark", "non_existent_repos.txt"])
@@ -97,4 +98,4 @@ def test_benchmark_cli_empty_urls_file(tmp_path: Path):
     empty_file.write_text("", encoding="utf-8")
     result = runner.invoke(app, ["benchmark", str(empty_file)])
     assert result.exit_code == 0
-    assert "No repository URLs found" in result.stdout
+    assert "lists no projects" in result.stdout

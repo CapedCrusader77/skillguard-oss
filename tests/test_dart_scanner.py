@@ -8,12 +8,12 @@ Covers:
 """
 import json
 from pathlib import Path
-import pytest
+
 from typer.testing import CliRunner
 
-from skillguard.scanners.dart_scanner import DartScanner
-from skillguard.core.repository_discovery import discover_files, SUPPORTED_EXTENSIONS
 from skillguard.app import app
+from skillguard.core.repository_discovery import SUPPORTED_EXTENSIONS, discover_files
+from skillguard.scanners.dart_scanner import DartScanner
 
 runner = CliRunner()
 
@@ -37,7 +37,7 @@ class TestDartScannerNetworkDetection:
         f = write_dart(tmp_path, "api.dart", "final resp = await http.get(Uri.parse(url));")
         findings = DartScanner(f, tmp_path).scan()
         ids = {fn.id for fn in findings}
-        assert "NET201" in ids
+        assert "NET008" in ids
 
     def test_http_post(self, tmp_path):
         f = write_dart(tmp_path, "api.dart", "final resp = await http.post(Uri.parse(url), body: data);")
@@ -128,7 +128,7 @@ class WeatherService {
         findings = DartScanner(f, tmp_path).scan()
         ids = {fn.id for fn in findings}
         # Should detect http.get (NET201), Dio (NET203), Platform.environment (SEC201), File (FIL201)
-        assert "NET201" in ids
+        assert "NET008" in ids
         assert "NET203" in ids
         assert "SEC201" in ids
         assert "FIL201" in ids
@@ -147,7 +147,7 @@ def test_dart_files_discovered(tmp_path):
     dart_file = tmp_path / "main.dart"
     dart_file.write_text("void main() {}", encoding="utf-8")
 
-    files, git_repos, flutter_roots = discover_files(tmp_path)
+    files, _, _ = discover_files(tmp_path)
     assert dart_file in files
 
 
@@ -169,8 +169,8 @@ def test_cli_scan_flutter_project(tmp_path):
     result = runner.invoke(app, ["scan", str(tmp_path)])
     assert result.exit_code == 0
     assert "Dart" in result.stdout
-    assert "Found 1 repositories" in result.stdout
-    assert "Found 2 source files" in result.stdout
+    assert "1 project (" in result.stdout
+    assert "2 source files" in result.stdout
 
 
 def test_cli_scan_mixed_polyglot_portfolio(tmp_path):
@@ -201,12 +201,12 @@ def test_cli_scan_mixed_polyglot_portfolio(tmp_path):
     result = runner.invoke(app, ["scan", str(tmp_path), "--output", str(report_file)])
 
     assert result.exit_code == 0
-    assert "Found 4 repositories" in result.stdout
-    assert "Found 4 source files" in result.stdout
-    assert "Python: 1" in result.stdout
-    assert "JavaScript: 1" in result.stdout
-    assert "TypeScript: 1" in result.stdout
-    assert "Dart: 1" in result.stdout
+    assert "4 projects," in result.stdout
+    assert "4 source files" in result.stdout
+    assert "1 Python" in result.stdout
+    assert "1 JavaScript" in result.stdout
+    assert "1 TypeScript" in result.stdout
+    assert "1 Dart" in result.stdout
 
     assert report_file.exists()
     data = json.loads(report_file.read_text(encoding="utf-8"))

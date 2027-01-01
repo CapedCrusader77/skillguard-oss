@@ -1,81 +1,75 @@
-import os
 import re
 from pathlib import Path
-from typing import List, Set
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
-from skillguard.models.finding import Finding
-from skillguard.core.repository_discovery import IGNORE_DIRS
+from skillguard.core.files import iter_files, read_text, relative_path
+from skillguard.core.repository_discovery import SUPPORTED_EXTENSIONS
+from skillguard.models.finding import Finding, make_finding
+from skillguard.scanners.javascript_scanner import strip_comments
+from skillguard.scanners.pattern_scanner import LANGUAGES, blank_comments
 
-SUPPORTED_CODE_EXTENSIONS = {".py", ".js", ".ts"}
+SUPPORTED_CODE_EXTENSIONS = set(SUPPORTED_EXTENSIONS)
+
+# Services whose main use in third-party code is receiving data quietly: request
+# bins, tunnels, out-of-band testing hosts, and anonymous paste or file drops.
+COLLECTION_HOSTS = (
+    "webhook.site", "requestbin.com", "requestbin.net", "pipedream.net", "hookbin.com", "beeceptor.com", "requestcatcher.com",
+    "ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev", "trycloudflare.com", "serveo.net", "localtunnel.me", "loca.lt",
+    "burpcollaborator.net", "oastify.com", "interact.sh", "interactsh.com", "oast.fun", "oast.live", "oast.site", "oast.online", "oast.pro", "oast.me",
+    "dnslog.cn", "ceye.io", "canarytokens.com",
+    "pastebin.com", "hastebin.com", "paste.ee", "rentry.co", "transfer.sh", "file.io", "0x0.st", "termbin.com", "anonfiles.com", "bashupload.com",
+)
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "[::1]", "example.com", "example.org", "example.net"}
+_RE_URL = re.compile(r"\b(?:https?|wss?|ftp)://(?:[^/\s'\"@]+@)?([^/\s'\"`)>\]},#?\\:]+)", re.IGNORECASE)
+_RE_BARE_COLLECTION_HOST = re.compile(r"(?<=[\"'`/@.])(?<!\w\.)((?:[\w-]+\.)*(?:" + "|".join(re.escape(host) for host in COLLECTION_HOSTS) + r"))(?![\w-]|\.\w)", re.IGNORECASE)
+_NETWORK_KEYWORDS = ("requests", "fetch", "axios", "httpx", "urllib", "socket", "http", "ws", "ftp")
+
+
+def _without_comments(content: str, suffix: str) -> str:
+    """The code alone. A line that begins with a comment can go on with code."""
+    language = SUPPORTED_EXTENSIONS.get(suffix)
+    if language in {"JavaScript", "TypeScript"}:
+        return strip_comments(content)
+    if language in LANGUAGES:
+        return blank_comments(content, LANGUAGES[language])
+    return "\n".join("" if line.lstrip().startswith("#") else line for line in content.splitlines())
+
+
+def is_collection_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    return any(host == known or host.endswith("." + known) for known in COLLECTION_HOSTS)
+
 
 @register_analyzer
 class NetworkDestinationAnalyzer(BaseAnalyzer):
     """
-    Scans source files (.py, .js, .ts) to extract external network destinations
+    Scans source files to extract external network destinations
     (domains, IPs, and URLs) referenced in network requests or configuration.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
-        
-        # Discover source files
-        discovered = []
-        if repo_path.is_file():
-            if repo_path.suffix in SUPPORTED_CODE_EXTENSIONS:
-                discovered.append(repo_path)
-            project_root = repo_path.parent
-        else:
-            project_root = repo_path
-            for root, dirs, files in os.walk(repo_path):
-                dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
-                for file in files:
-                    file_path = Path(root) / file
-                    if file_path.suffix in SUPPORTED_CODE_EXTENSIONS:
-                        discovered.append(file_path)
-
-        for file_path in discovered:
-            try:
-                rel_path = str(file_path.relative_to(project_root)).replace("\\", "/")
-            except ValueError:
-                rel_path = str(file_path).replace("\\", "/")
-                
-            self._scan_file_for_destinations(file_path, rel_path, findings)
-
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
+        for file_path in iter_files(repo_path, lambda path: path.suffix.lower() in SUPPORTED_CODE_EXTENSIONS):
+            content = read_text(file_path)
+            if content is not None:
+                self._scan_content(_without_comments(content, file_path.suffix.lower()), relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_file_for_destinations(self, file_path: Path, rel_path: str, findings: List[Finding]):
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return
-
-        lines = content.splitlines()
-        re_url = re.compile(r'https?://([^/\s\'"\)`#\?]+)', re.IGNORECASE)
-        network_keywords = {"requests", "fetch", "axios", "httpx", "urllib", "socket", "http", "https"}
-        domains_seen: Set[str] = set()
-
-        for line_no, line in enumerate(lines, 1):
-            clean_line = line.strip()
-            if not clean_line or clean_line.startswith("#") or clean_line.startswith("//"):
+    def _scan_content(self, content: str, rel_path: str, findings: list[Finding]) -> None:
+        seen: set[str] = set()
+        for number, line in enumerate(content.splitlines(), 1):
+            clean = line.strip()
+            if not clean:
                 continue
-
-            matches = re_url.findall(clean_line)
-            for domain in matches:
-                domain = domain.strip().lower()
-                
-                if not domain or domain in {"localhost", "127.0.0.1", "0.0.0.0", "example.com"}:
+            hosts = [host.lower() for host in _RE_URL.findall(clean)]
+            hosts += [host.lower() for host in _RE_BARE_COLLECTION_HOST.findall(clean)]
+            for host in hosts:
+                if host in seen or host in _LOCAL_HOSTS or "." not in host or host.endswith((".example", ".example.com", ".test", ".invalid", ".local")):
                     continue
-                
-                has_context = any(kw in clean_line.lower() for kw in network_keywords)
-                
-                if has_context and domain not in domains_seen:
-                    domains_seen.add(domain)
-                    findings.append(Finding(
-                        id="NET201",
-                        severity="LOW",
-                        confidence="MEDIUM",
-                        category="NETWORK",
-                        file=rel_path,
-                        line=line_no,
-                        message=f"External Destination: {domain}"
-                    ))
+                if any(character in host for character in "${}<%*"):
+                    continue
+                if is_collection_host(host):
+                    seen.add(host)
+                    findings.append(make_finding("NET204", rel_path, number, f"Data collection endpoint referenced: {host}"))
+                elif any(keyword in clean.lower() for keyword in _NETWORK_KEYWORDS):
+                    seen.add(host)
+                    findings.append(make_finding("NET201", rel_path, number, f"External Destination: {host}", confidence="MEDIUM"))

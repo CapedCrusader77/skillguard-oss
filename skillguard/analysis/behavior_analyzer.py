@@ -1,13 +1,22 @@
-import os
 import re
 from pathlib import Path
-from typing import List
+
 from skillguard.analysis.models import BehaviorProfile
-from skillguard.models.finding import Finding
+from skillguard.core.credentials import is_secret_name
+from skillguard.core.files import read_text
 from skillguard.core.repository_discovery import get_scan_targets
+from skillguard.models.finding import Finding
+
+# Rules that only say "an environment variable is read here".
+ENVIRONMENT_RULES = {"SEC001", "SEC002", "SEC102", "SEC201", "SEC301"}
+
 
 class BehaviorAnalyzer:
-    def analyze_behavior(self, repo_path: Path, findings: List[Finding]) -> BehaviorProfile:
+    def analyze_behavior(self, repo_path: Path, findings: list[Finding], *, files: list[Path] | None = None) -> BehaviorProfile:
+        """
+        Infer capabilities from findings and imports. Pass ``files`` to limit the
+        analysis to one repository; otherwise everything below ``repo_path`` counts.
+        """
         filesystem = False
         network = False
         database = False
@@ -16,45 +25,62 @@ class BehaviorAnalyzer:
         credentials = False
         command_execution = False
         environment_access = False
+        variables = set()
+        other_credentials = False
+
+        re_name = re.compile(r"[A-Za-z_]\w+")
 
         # 1. Analyze findings for implicit permissions
         for f in findings:
             cat = f.category.upper()
             fid = f.id.upper()
-            
-            if cat == "FILE_SYSTEM" or fid in {"DKR005"}:
+
+            if cat in {"FILE_SYSTEM", "PERSISTENCE"} or fid in {"DKR005"}:
                 filesystem = True
-            
-            if cat == "NETWORK" or fid in {"NET201"}:
+
+            # An address in the code, NET201, is not a connection.
+            if cat == "NETWORK" and fid != "NET201":
                 network = True
-                
-            if cat == "SECRET_ACCESS" or fid in {"GHA003", "SEC101", "SEC102"}:
+
+            if fid in ENVIRONMENT_RULES:
+                environment_access = True
+                # Reading LOG_LEVEL is configuration. Without the source line
+                # there is no telling, so that counts as credential access.
+                names = [name for name in re_name.findall(f.snippet or "") if is_secret_name(name)]
+                variables.update(name for name in names if name.isupper())
+                if names or f.snippet is None:
+                    credentials = True
+                    other_credentials |= not any(name.isupper() for name in names)
+            elif cat == "SECRET_ACCESS" and fid != "SEC101":
+                # A key left in the repository is a mistake, not something the tool reads.
                 credentials = True
+                other_credentials = True
                 environment_access = True
 
             if cat == "COMMAND_EXECUTION":
                 command_execution = True
 
         # 2. Discover packages/modules inside source files
-        try:
-            # If target is a file, analyze parent directory to search workspace dependencies
-            scan_path = repo_path.parent if repo_path.is_file() else repo_path
-            files, _, _ = get_scan_targets(scan_path)
-        except Exception:
-            files = []
+        if files is None:
+            try:
+                # If target is a file, analyze parent directory to search workspace dependencies
+                scan_path = repo_path.parent if repo_path.is_file() else repo_path
+                files, _, _ = get_scan_targets(scan_path)
+            except Exception:
+                files = []
 
+        re_import = re.compile(r"^(?:import|from)\s|\brequire\s*\(|\bimport\s*\(|\bfrom\s+['\"]")
         re_db = re.compile(r"\b(sqlite3|sqlite|mysql|pg|prisma|sqlalchemy|pymongo|psycopg2|redis)\b", re.IGNORECASE)
-        re_email = re.compile(r"\b(smtplib|email|nodemailer|sendgrid|mailchimp)\b", re.IGNORECASE)
+        re_email = re.compile(r"\b(smtplib|imaplib|aiosmtplib|nodemailer|sendgrid|mailchimp|resend|mailgun)\b", re.IGNORECASE)
         re_browser = re.compile(r"\b(playwright|puppeteer|selenium|browser_use|webdriver|browser_cookie3)\b", re.IGNORECASE)
         re_cmd = re.compile(r"\b(subprocess|os\.system|child_process|execSync|spawn|exec|sh|pexpect)\b", re.IGNORECASE)
         re_env = re.compile(r"\b(process\.env|os\.environ|os\.getenv|getenv|dotenv)\b", re.IGNORECASE)
-        
+
         for file_path in files:
-            if file_path.suffix.lower() not in {".py", ".js", ".ts", ".json", ".txt"}:
+            if file_path.suffix.lower() not in {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}:
                 continue
-            try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
+            content = read_text(file_path)
+            if content is None:
                 continue
 
             lines = content.splitlines()
@@ -62,21 +88,23 @@ class BehaviorAnalyzer:
                 clean = line.strip()
                 if not clean or clean.startswith("#") or clean.startswith("//"):
                     continue
-                
+
+                is_import = re_import.search(clean) is not None
+
                 # Check DB imports / calls
-                if re_db.search(clean) and ("import" in clean or "require" in clean):
+                if re_db.search(clean) and is_import:
                     database = True
                 # Check Email imports / calls
-                if re_email.search(clean) and ("import" in clean or "require" in clean):
+                if re_email.search(clean) and is_import:
                     email = True
                 # Check Browser automation imports / calls
-                if re_browser.search(clean) and ("import" in clean or "require" in clean):
+                if re_browser.search(clean) and is_import:
                     browser = True
                 # Check Command execution imports / calls
-                if re_cmd.search(clean) and ("import" in clean or "require" in clean):
+                if re_cmd.search(clean) and is_import:
                     command_execution = True
                 # Check Env imports / calls
-                if re_env.search(clean) and ("import" in clean or "require" in clean or "load_dotenv" in clean):
+                if re_env.search(clean) and (is_import or "load_dotenv" in clean):
                     environment_access = True
 
                 # Code references
@@ -99,5 +127,7 @@ class BehaviorAnalyzer:
             browser_automation=browser,
             credential_access=credentials,
             command_execution=command_execution,
-            environment_access=environment_access or credentials
+            environment_access=environment_access or credentials,
+            credential_variables=sorted(variables),
+            only_reads_variables=credentials and not other_credentials,
         )

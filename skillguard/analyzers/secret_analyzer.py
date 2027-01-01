@@ -1,16 +1,42 @@
-import os
-import re
 from pathlib import Path
-from typing import List
 
 from skillguard.analyzers.base import BaseAnalyzer, register_analyzer
-from skillguard.models.finding import Finding
-from skillguard.core.repository_discovery import IGNORE_DIRS
+from skillguard.core.credentials import (
+    ASSIGNMENT_PATTERN,
+    BEARER_PATTERN,
+    ENV_LINE_PATTERN,
+    PRIVATE_KEY_PATTERN,
+    PROVIDER_PATTERNS,
+    is_placeholder,
+    is_placeholder_token,
+    is_secret_name,
+    is_wordlike,
+    looks_like_reference,
+)
+from skillguard.core.files import iter_files, read_text, relative_path
+from skillguard.models.finding import Finding, make_finding
 
-SUPPORTED_SCAN_EXTENSIONS = {
-    ".py", ".js", ".ts", ".json", ".yml", ".yaml", 
-    ".env", ".ini", ".conf", ".txt", ".md", ".sh", ".bash"
+SCAN_EXTENSIONS = {
+    ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".dart",
+    ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".xml",
+    ".env", ".txt", ".md", ".sh", ".bash", ".zsh", ".ipynb", ".pem", ".key",
 }
+SCAN_NAMES = {".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials"}
+_LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock"}
+_DOC_EXTENSIONS = {".md", ".txt"}
+
+
+def _is_example_context(rel_path: str) -> bool:
+    """Documentation, tests, and templates, where made-up values are normal."""
+    parts = rel_path.lower().split("/")
+    name = parts[-1]
+    return (
+        Path(name).suffix in _DOC_EXTENSIONS
+        or name.endswith((".example", ".sample", ".template", ".dist"))
+        or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name
+        or any(part in {"test", "tests", "__tests__", "fixtures", "examples", "example", "docs"} for part in parts[:-1])
+    )
+
 
 @register_analyzer
 class SecretAnalyzer(BaseAnalyzer):
@@ -18,84 +44,78 @@ class SecretAnalyzer(BaseAnalyzer):
     Scans source files, config files, and environment files for hardcoded secrets,
     API keys, and password credentials.
     """
-    def analyze(self, repo_path: Path) -> List[Finding]:
-        findings: List[Finding] = []
-        
-        # Discover files to scan
-        discovered = []
-        if repo_path.is_file():
-            if repo_path.suffix in SUPPORTED_SCAN_EXTENSIONS or repo_path.name.startswith(".env"):
-                discovered.append(repo_path)
-            project_root = repo_path.parent
-        else:
-            project_root = repo_path
-            for root, dirs, files in os.walk(repo_path):
-                dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
-                for file in files:
-                    file_path = Path(root) / file
-                    if file_path.suffix in SUPPORTED_SCAN_EXTENSIONS or file.startswith(".env"):
-                        discovered.append(file_path)
+    def analyze(self, repo_path: Path) -> list[Finding]:
+        findings: list[Finding] = []
 
-        for file_path in discovered:
-            try:
-                rel_path = str(file_path.relative_to(project_root)).replace("\\", "/")
-            except ValueError:
-                rel_path = str(file_path).replace("\\", "/")
-                
-            self._scan_file_for_secrets(file_path, rel_path, findings)
+        def wanted(path: Path) -> bool:
+            return path.name not in _LOCKFILES and not path.name.endswith((".d.ts", ".d.mts", ".d.cts")) and (
+                path.suffix.lower() in SCAN_EXTENSIONS or path.name in SCAN_NAMES or path.name.startswith(".env")
+            )
 
+        for file_path in iter_files(repo_path, wanted):
+            content = read_text(file_path)
+            if content is not None:
+                self._scan_content(content, file_path, relative_path(file_path, repo_path), findings)
         return findings
 
-    def _scan_file_for_secrets(self, file_path: Path, rel_path: str, findings: List[Finding]):
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return
-
-        lines = content.splitlines()
-
-        # Secret Regexes
-        rules = {
-            "OpenAI API Key": re.compile(r"\bsk-(?:proj-)?[a-zA-Z0-9]{32,}\b"),
-            "GitHub PAT": re.compile(r"\bghp_[a-zA-Z0-9]{36}\b|\bgithub_pat_[a-zA-Z0-9_]{82}\b"),
-            "AWS Access Key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-            "Google API Key": re.compile(r"\bAIzaSy[a-zA-Z0-9_\-]{33}\b"),
-            "JWT Token": re.compile(r"\beyJ[a-zA-Z0-9_\-]+\.eyJ[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+"),
-            "Generic Bearer Token": re.compile(r"\bBearer\s+[a-zA-Z0-9_\-\.\~+/]+=*\b", re.IGNORECASE),
-            # Password/Key Assignments: token="some-value" or PASSWORD='secret-value'
-            "Hardcoded Password/Key Assignment": re.compile(
-                r"\b[a-zA-Z0-9_]*(password|pass|passwd|token|apikey|api_key|secret|private_key|client_secret)[a-zA-Z0-9_]*\s*(?:=|:)\s*[\"']([^\"'\$\{\}\s]{8,})[\"']",
-                re.IGNORECASE
-            )
-        }
-
-        # Avoid duplicate findings on the same line
-        for line_no, line in enumerate(lines, 1):
-            clean_line = line.strip()
-            if not clean_line or clean_line.startswith("#") or clean_line.startswith("//"):
+    def _scan_content(self, content: str, file_path: Path, rel_path: str, findings: list[Finding]) -> None:
+        is_env = file_path.name.startswith(".env") or file_path.suffix.lower() in {".env", ".properties", ".ini"}
+        examples = _is_example_context(rel_path)
+        for match in PRIVATE_KEY_PATTERN.finditer(content):
+            line = content.count("\n", 0, match.start()) + 1
+            findings.append(make_finding("SEC101", rel_path, line, "Hardcoded credential detected: private key"))
+        for number, line in enumerate(content.splitlines(), 1):
+            clean = line.strip()
+            if not clean:
                 continue
 
-            for name, pattern in rules.items():
-                match = pattern.search(clean_line)
-                if match:
-                    # For password assignments, ignore if it looks like an environment variable reference
-                    if name == "Hardcoded Password/Key Assignment":
-                        val = match.group(2)
-                        if "env" in val.lower() or "get" in val.lower() or "sys" in val.lower():
-                            continue
-                        message = f"Hardcoded credential detected: Potential secret assignment in '{match.group(1)}'"
-                        confidence = "MEDIUM"
-                    else:
-                        message = f"Hardcoded credential detected: {name}"
-                        confidence = "HIGH"
+            provider = next((name for name, pattern in PROVIDER_PATTERNS.items()
+                             if (match := pattern.search(clean)) and not is_placeholder_token(match.group(0), example_context=examples)), None)
+            if provider == "JSON Web Token" and examples:
+                provider = None
+            if provider:
+                # Google issues this format for browser keys that are public by
+                # design (Maps, Firebase), so it does not prove a leak.
+                public = provider == "Google API key" and not is_env
+                findings.append(make_finding(
+                    "SEC101", rel_path, number, f"Hardcoded credential detected: {provider}",
+                    **({"severity": "HIGH", "confidence": "MEDIUM"} if public else {}),
+                ))
+                continue
 
-                    findings.append(Finding(
-                        id="SEC101",
-                        severity="CRITICAL",
-                        confidence=confidence,
-                        category="SECRET_ACCESS",
-                        file=rel_path,
-                        line=line_no,
-                        message=message
-                    ))
-                    break
+            bearer = BEARER_PATTERN.search(clean)
+            if bearer and not examples and not is_placeholder(bearer.group(1)):
+                findings.append(make_finding("SEC101", rel_path, number, "Hardcoded credential detected: bearer token", confidence="MEDIUM"))
+                continue
+
+            # A commented-out assignment is usually documentation; a commented
+            # provider token above is still a leaked token.
+            # Minified lines are skipped here: they hold thousands of unrelated
+            # short assignments.
+            if clean.startswith(("#", "//")) or len(clean) > 5000:
+                continue
+            name, value = self._secret_assignment(clean, is_env)
+            if name:
+                # In source code a value made of plain words is usually an
+                # option or a documentation sample; in an .env file it is not.
+                doubtful = examples or (is_wordlike(value) and not is_env)
+                # Some services issue keys that are meant to be public, and only
+                # a provider's own format proves otherwise.
+                severity = "MEDIUM" if doubtful else None if is_env else "HIGH"
+                findings.append(make_finding(
+                    "SEC101", rel_path, number,
+                    f"Hardcoded credential detected: Potential secret assignment in '{name}'",
+                    confidence="LOW" if doubtful else "MEDIUM",
+                    severity=severity,
+                ))
+
+    @staticmethod
+    def _secret_assignment(line: str, is_env: bool) -> tuple[str, str]:
+        matches = list(ASSIGNMENT_PATTERN.finditer(line))
+        if is_env and (env_match := ENV_LINE_PATTERN.match(line)):
+            matches.append(env_match)
+        for match in matches:
+            value = match["value"]
+            if is_secret_name(match["name"]) and not is_placeholder(value) and not looks_like_reference(value):
+                return match["name"], value
+        return "", ""
