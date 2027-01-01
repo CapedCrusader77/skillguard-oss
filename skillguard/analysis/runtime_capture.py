@@ -33,7 +33,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from skillguard.analysis.runtime_launch import PIP_MOUNT, REQUIREMENTS_FILE, LaunchError, LaunchPlan, pip_folder, plan_launch
+from skillguard.analysis.runtime_launch import PIP_MOUNT, REQUIREMENTS_FILE, LaunchError, LaunchPlan, pip_folder, plan_launch, registry_dependencies_only
 from skillguard.analysis.runtime_requirements import PythonProject
 from skillguard.analysis.runtime_session import EXAMPLE_FILE, EXAMPLE_HOST, Call, Session, converse
 from skillguard.core.credentials import redact
@@ -442,6 +442,9 @@ class RuntimeCapture:
             if plan.project.skipped:
                 notes.append(f"Not installed, because only packages from PyPI are: {', '.join(plan.project.skipped[:5])}")
 
+        if plan.kind == "node" and plan.install:
+            notes += cls._keep_registry_dependencies(sandbox_root / "package.json")
+
         deadline = time.monotonic() + INSTALL_TIMEOUT_SECONDS
 
         def run(step: list[str], network: bool) -> subprocess.CompletedProcess[str]:
@@ -473,6 +476,18 @@ class RuntimeCapture:
                     reason += ". Packages without a wheel are not built here, because that would run their code with network access"
                 return f"{action} failed: {reason[:400]}"
         return ". ".join(notes) or None
+
+    @classmethod
+    def _keep_registry_dependencies(cls, manifest: Path) -> list[str]:
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8", errors="ignore"))
+            cleaned, skipped = registry_dependencies_only(data)
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return []
+        cls._remove(manifest)
+        cls._write_new(manifest, json.dumps(cleaned))
+        cls._open_up(str(manifest), 0o666)
+        return [f"Not installed, because only packages from the registry are: {', '.join(skipped[:5])}"] if skipped else []
 
     @staticmethod
     def _announce(project: PythonProject, packages: Path) -> None:

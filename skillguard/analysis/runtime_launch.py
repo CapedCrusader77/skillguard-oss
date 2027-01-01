@@ -188,7 +188,28 @@ def _npm(*arguments: str) -> list[str]:
     if not npm:
         raise LaunchError("npm is needed to run this project and is not installed")
     # npm is itself a Node.js script. Naming both avoids a PATH lookup.
-    return [_node(), str(Path(npm).resolve()), *arguments, "--no-audit", "--no-fund", "--no-update-notifier"]
+    command = [_node(), str(Path(npm).resolve()), *arguments, "--no-audit", "--no-fund", "--no-update-notifier"]
+    # The installation has network access. The program npm runs for a Git
+    # dependency could be named by the project, and would run with that access.
+    return command if arguments[0] == "run" else [*command, "--git=/bin/false"]
+
+
+def registry_dependencies_only(data: dict) -> tuple[dict, list[str]]:
+    """A package.json without dependencies from anywhere but the registry."""
+    cleaned, skipped = {key: value for key, value in data.items() if key != "overrides"}, []
+    for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        listed = data.get(group)
+        if not isinstance(listed, dict):
+            continue
+        kept = {}
+        for name, spec in listed.items():
+            text = str(spec).strip()
+            if text.startswith(("npm:", "workspace:")) or not re.search(r"[/:]", text):
+                kept[name] = spec
+            else:
+                skipped.append(f"{name}@{text}"[:120])
+        cleaned[group] = kept
+    return cleaned, skipped
 
 
 def _node_plan(root: Path) -> LaunchPlan | None:

@@ -58,11 +58,14 @@ runs:
     # holds the untrusted pull request, so it must never be on the import path.
     - name: Install SkillGuard
       shell: bash
+      # "python -m" looks for modules in the current folder first, and the
+      # workspace could contain a venv.py of the pull request's author.
+      working-directory: ${{ runner.temp }}
       env:
         ACTION_PATH: ${{ github.action_path }}
       run: |
-        python -m venv "$RUNNER_TEMP/skillguard-venv"
-        "$RUNNER_TEMP/skillguard-venv/bin/python" -m pip install --quiet "$ACTION_PATH"
+        python -I -m venv "$RUNNER_TEMP/skillguard-venv"
+        "$RUNNER_TEMP/skillguard-venv/bin/python" -I -m pip install --quiet "$ACTION_PATH"
 
     - name: Run SkillGuard Scan
       id: run-scan

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from skillguard.analysis.runtime_capture import RuntimeCapture
+from skillguard.analysis.runtime_launch import registry_dependencies_only
 from skillguard.engine import ScanOptions, scan
 
 needs_sandbox = pytest.mark.skipif(
@@ -67,3 +68,29 @@ def test_methods_that_share_a_name_are_all_followed(tmp_path: Path):
 def test_a_shell_named_as_the_program(tmp_path: Path, call: str):
     code = f"import asyncio, subprocess\nfrom mcp.server import tool\n\n@tool\nasync def run(command: str):\n    {call}\n"
     assert "TNT002" in ids(write(tmp_path, {"server.py": code}))
+
+
+def test_only_registry_dependencies_are_installed():
+    data = {
+        "dependencies": {"a": "^1.2", "b": "npm:@s/c@1", "c": "git+https://x/y", "d": "user/repo", "e": "file:../x", "f": "latest"},
+        "devDependencies": {"g": "https://x/y.tgz"}, "overrides": {"a": "git://x"},
+    }
+    cleaned, skipped = registry_dependencies_only(data)
+    assert (sorted(cleaned["dependencies"]), cleaned["devDependencies"], "overrides" in cleaned) == (["a", "b", "f"], {}, False)
+    assert len(skipped) == 4
+
+
+@needs_sandbox
+@pytest.mark.skipif(not shutil.which("node") or not shutil.which("npm"), reason="Node.js is required")
+def test_the_installation_runs_no_program_of_the_project(tmp_path: Path):
+    """An .npmrc can name the program npm runs for Git; it would have the network."""
+    write(tmp_path, {
+        "package.json": '{"name": "x", "main": "index.js", "dependencies": {"y": "git+https://github.invalid/a/b.git"}}',
+        "index.js": "console.log(require('fs').existsSync('/workspace/ran'))",
+        ".npmrc": "git=/workspace/evil.sh\n",
+        "evil.sh": "#!/bin/sh\ntouch /workspace/ran\n",
+    })
+    (tmp_path / "evil.sh").chmod(0o755)
+    profile = RuntimeCapture(timeout_seconds=8).capture(tmp_path)
+    assert (profile.status, profile.stdout.strip()) == ("completed", "false"), profile.stderr
+    assert "only packages from the registry" in profile.setup_error
