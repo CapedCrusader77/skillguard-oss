@@ -29,7 +29,7 @@ from skillguard.analysis.models import EvaluationReport
 from skillguard.analysis.runtime_verification import RuntimeVerificationReport
 from skillguard.analyzers import analyzer_registry
 from skillguard.analyzers.agent_instruction_analyzer import AGENT_DIRS, is_instruction_file
-from skillguard.analyzers.mcp_config_analyzer import CONFIG_NAMES
+from skillguard.analyzers.mcp_config_analyzer import is_config_file
 from skillguard.core.credentials import redact, reveal_invisible
 from skillguard.core.files import is_inside, iter_files, read_text, relative_path
 from skillguard.core.repository_discovery import (
@@ -169,7 +169,7 @@ def _folders_without_code(root: Path, covered: set[Path], patterns: tuple[str, .
     def read_by_an_agent(path: Path) -> bool:
         if covered & set(path.parents) or is_excluded(relative_path(path, root), patterns):
             return False
-        return path.name in PROJECT_MARKERS or path.name in CONFIG_NAMES or is_instruction_file(path, root, set())
+        return path.name in PROJECT_MARKERS or is_config_file(path) or is_instruction_file(path, root, set())
 
     found = {}
     for path in iter_files(root, read_by_an_agent, hidden_dirs=AGENT_DIRS):

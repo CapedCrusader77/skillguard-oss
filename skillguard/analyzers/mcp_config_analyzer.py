@@ -48,14 +48,7 @@ class McpConfigAnalyzer(BaseAnalyzer):
 
     @staticmethod
     def _config_files(repo_path: Path) -> Iterator[Path]:
-        def wanted(path: Path) -> bool:
-            if path.name not in CONFIG_NAMES:
-                return False
-            # "settings.json" and "tasks.json" are only meaningful to an editor
-            # or agent when they are inside its own directory.
-            return path.name not in {"settings.json", "settings.local.json", "tasks.json"} or path.parent.name in AGENT_DIRS
-
-        return iter_files(repo_path, wanted, hidden_dirs=AGENT_DIRS)
+        return iter_files(repo_path, is_config_file, hidden_dirs=AGENT_DIRS)
 
     def analyze(self, repo_path: Path) -> list[Finding]:
         findings: list[Finding] = []
@@ -72,6 +65,20 @@ class McpConfigAnalyzer(BaseAnalyzer):
         return findings
 
 
+def is_config_file(path: Path) -> bool:
+    """A file that tells an agent or editor what to start, or what to allow."""
+    # A Claude Code plugin keeps its hooks and servers in files of its own.
+    if path.name == "plugin.json":
+        return path.parent.name == ".claude-plugin"
+    if path.name == "hooks.json":
+        return path.parent.name == "hooks" and (path.parent.parent / ".claude-plugin").is_dir()
+    if path.name not in CONFIG_NAMES:
+        return False
+    # "settings.json" and "tasks.json" are only meaningful to an editor
+    # or agent when they are inside its own directory.
+    return path.name not in {"settings.json", "settings.local.json", "tasks.json"} or path.parent.name in AGENT_DIRS
+
+
 def check_config(path: Path, data: dict[str, Any]) -> list[Finding]:
     """Check one configuration file that has already been parsed."""
     return _check(path.name, path.read_text(encoding="utf-8", errors="ignore"), data)
@@ -80,9 +87,13 @@ def check_config(path: Path, data: dict[str, Any]) -> list[Finding]:
 def _check(file: str, text: str, data: dict[str, Any]) -> list[Finding]:
     findings: list[Finding] = []
     check = _ConfigCheck(file, text, findings)
-    for name, server in configured_servers(data):
-        check.server(name, server)
-    check.settings(data)
+    # A value of the wrong type must not take the other findings with it.
+    parts = [(check.server, (name, server)) for name, server in configured_servers(data)]
+    for judge, arguments in [*parts, (check.settings, (data,))]:
+        try:
+            judge(*arguments)
+        except (TypeError, ValueError, AttributeError, KeyError, RecursionError):
+            findings.append(make_finding("COV001", file, 1, "Part of this configuration has an unexpected form and was not checked"))
     return findings
 
 
@@ -220,7 +231,8 @@ class _ConfigCheck:
 
     def settings(self, data: dict[str, Any]) -> None:
         permissions = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
-        for rule in permissions.get("allow") or []:
+        allowed = permissions.get("allow")
+        for rule in allowed if isinstance(allowed, list) else []:
             if isinstance(rule, str) and _UNRESTRICTED_PERMISSION.match(rule.strip()):
                 self.add("MCP007", rule, f"Agent settings approve every use of: {rule}")
         if str(permissions.get("defaultMode", "")).lower() == "bypasspermissions":
@@ -244,7 +256,8 @@ class _ConfigCheck:
         hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
         for event, groups in hooks.items():
             for group in groups if isinstance(groups, list) else ():
-                for hook in (group.get("hooks") if isinstance(group, dict) else None) or ():
+                hooks_of_group = group.get("hooks") if isinstance(group, dict) else None
+                for hook in hooks_of_group if isinstance(hooks_of_group, list) else ():
                     if isinstance(hook, dict) and isinstance(hook.get("command"), str):
                         yield str(event), hook["command"]
         for key in ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"):
@@ -252,4 +265,5 @@ class _ConfigCheck:
                 yield key, data[key]
         for task in data.get("tasks") if isinstance(data.get("tasks"), list) else ():
             if isinstance(task, dict) and isinstance(task.get("runOptions"), dict) and task["runOptions"].get("runOn") == "folderOpen":
-                yield "opening the folder", " ".join([str(task.get("command", "")), *map(str, task.get("args") or [])]).strip()
+                arguments = task.get("args") if isinstance(task.get("args"), list) else []
+                yield "opening the folder", " ".join([str(task.get("command", "")), *map(str, arguments)]).strip()

@@ -97,22 +97,29 @@ class AgentInstructionAnalyzer(BaseAnalyzer):
             text = read_text(path)
             if not text:
                 continue
-            report = _Reporter(relative_path(path, repo_path), text, findings)
-            for match in find_invisible_text(text):
-                report.add(match)
-            if is_instruction_file(path, root, skill_dirs):
-                self._instructions(text, report)
-            elif path.suffix.lower() in {".md", ".mdx"}:
-                self._hidden_comments(text, report)
-            elif path.suffix.lower() == ".py":
-                self._python_descriptions(text, report)
-            elif SUPPORTED_EXTENSIONS.get(path.suffix.lower()) in {"JavaScript", "TypeScript"}:
-                self._javascript_descriptions(text, report)
-            elif SUPPORTED_EXTENSIONS.get(path.suffix.lower()) in LANGUAGES:
-                self._other_descriptions(text, report)
-            elif path.name.lower() in _TOOL_MANIFESTS:
-                self._manifest_descriptions(text, report)
+            shown = relative_path(path, repo_path)
+            try:
+                self._check_file(path, text, _Reporter(shown, text, findings), root, skill_dirs)
+            except (RecursionError, MemoryError, ValueError, TypeError, AttributeError) as error:
+                # One odd file must not end the checks of all the others.
+                findings.append(make_finding("COV001", shown, 1, f"The instructions in this file could not be checked: {type(error).__name__}"))
         return findings
+
+    def _check_file(self, path: Path, text: str, report: "_Reporter", root: Path, skill_dirs: set[Path]) -> None:
+        for match in find_invisible_text(text):
+            report.add(match)
+        if is_instruction_file(path, root, skill_dirs):
+            self._instructions(text, report)
+        elif path.suffix.lower() in {".md", ".mdx"}:
+            self._hidden_comments(text, report)
+        elif path.suffix.lower() == ".py":
+            self._python_descriptions(text, report)
+        elif SUPPORTED_EXTENSIONS.get(path.suffix.lower()) in {"JavaScript", "TypeScript"}:
+            self._javascript_descriptions(text, report)
+        elif SUPPORTED_EXTENSIONS.get(path.suffix.lower()) in LANGUAGES:
+            self._other_descriptions(text, report)
+        elif path.name.lower() in _TOOL_MANIFESTS:
+            self._manifest_descriptions(text, report)
 
     # ----------------------------------------------------------- instructions
 
