@@ -18,6 +18,10 @@ IGNORE_DIRS = {
     "out",
     ".dart_tool",        # Flutter generated tool directory
     ".flutter-plugins",
+    # Caches and editor state. Other hidden folders are scanned, because a
+    # skill can keep the program it runs in any of them.
+    ".cache", ".eggs", ".gradle", ".idea", ".mypy_cache", ".nox", ".nuxt", ".parcel-cache", ".pnpm-store", ".pytest_cache",
+    ".ruff_cache", ".svelte-kit", ".terraform", ".tox", ".turbo", ".vs", ".yarn",
 }
 
 SUPPORTED_EXTENSIONS = {
@@ -45,6 +49,10 @@ SUPPORTED_EXTENSIONS = {
     ".swift": "Swift",
 }
 
+# "#!/bin/bash", "#!/usr/bin/env -S node --flag"
+_SHEBANG = re.compile(rb"#![^\n]{0,150}?(?:/|\s)(bash|sh|zsh|dash|node|python[0-9.]*|ruby|php)(?=\s|$)")
+_SHEBANG_LANGUAGES = {b"bash": "Shell", b"sh": "Shell", b"zsh": "Shell", b"dash": "Shell", b"node": "JavaScript", b"python": "Python", b"ruby": "Ruby", b"php": "PHP"}
+
 # Flutter standard structural subdirectories.
 # These should never be treated as independent repository roots —
 # they are internal parts of a single Flutter project.
@@ -65,6 +73,27 @@ _TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e"}
 # published package often contains nothing else, so these are scanned when the
 # package's own manifest says that this is the code that runs.
 BUILD_DIRS = {"dist", "build", "out", "target"}
+
+
+def declared_entries(data: dict) -> list[str]:
+    """Every path a package.json names as code to run or load, with or without an extension."""
+    found: list[str] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, str):
+            path = value.removeprefix("./").rstrip("/")
+            if path and ".." not in path.split("/") and not path.startswith("/"):
+                found.append(path)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    for key in ("main", "module", "bin", "exports"):
+        collect(data.get(key))
+    return found
 
 
 def package_entry_points(data: dict) -> list[str]:
@@ -93,15 +122,13 @@ def _shipped_build_dirs(directory: Path) -> set[str]:
         return set()
     if not isinstance(data, dict):
         return set()
-    return {entry.split("/")[0] for entry in package_entry_points(data)} & BUILD_DIRS
+    # Node also accepts "dist" and "dist/index" for "dist/index.js".
+    return {entry.split("/")[0] for entry in declared_entries(data)} & BUILD_DIRS
 
 
 def visible_directories(directory: Path, names: list[str], filenames: list[str], hidden: set[str] = frozenset()) -> list[str]:
     """Sub-directories worth scanning, in a stable order."""
-    kept = {
-        name for name in names
-        if name not in IGNORE_DIRS and (not name.startswith(".") or name in hidden)
-    }
+    kept = {name for name in names if name not in IGNORE_DIRS or name in hidden}
     if "package.json" in filenames and BUILD_DIRS & set(names):
         kept |= _shipped_build_dirs(directory) & set(names)
     return sorted(kept)
@@ -140,8 +167,18 @@ def is_project_root(path: Path) -> bool:
 
 
 def discover_language(file_path: Path) -> str | None:
-    """The programming language of a file, by its extension."""
-    return SUPPORTED_EXTENSIONS.get(file_path.suffix.lower())
+    """The programming language of a file, by its extension or its first line."""
+    if file_path.suffix:
+        return SUPPORTED_EXTENSIONS.get(file_path.suffix.lower())
+    try:
+        if not file_path.is_file():
+            return None
+        with open(file_path, "rb") as handle:
+            first = handle.readline(200)
+    except OSError:
+        return None
+    found = _SHEBANG.match(first)
+    return _SHEBANG_LANGUAGES[found.group(1).rstrip(b"0123456789.")] if found else None
 
 def detect_flutter_roots(root_path: Path) -> set[Path]:
     """
@@ -157,10 +194,7 @@ def detect_flutter_roots(root_path: Path) -> set[Path]:
     for dirpath, dirnames, filenames in os.walk(resolved):
         current = Path(dirpath)
         # Prune ignored dirs from descent
-        dirnames[:] = [
-            d for d in dirnames
-            if d not in IGNORE_DIRS and not d.startswith(".")
-        ]
+        dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS]
         if "pubspec.yaml" in filenames:
             flutter_roots.add(current)
 

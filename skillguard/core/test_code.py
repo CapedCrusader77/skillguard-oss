@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 from skillguard.core.files import read_text
+from skillguard.core.repository_discovery import declared_entries
 
 _TEST_FOLDERS = {"test", "tests", "__tests__", "spec", "specs", "testdata", "e2e"}
 _TEST_NAME = re.compile(r"(?:test_.*|.*_test|conftest)\.py$|.*_test\.go$|.*\.(?:test|spec)\.[cm]?[jt]sx?$|.*_(?:spec|test)\.rb$|.*Tests?\.(?:java|kt|cs|php|swift)$")
@@ -21,6 +22,7 @@ _LOADS_TESTS = re.compile(
     r"(?:\b(?:tests?|__tests__|specs?|testdata|e2e)\b(?:\s*[./\\\"']|\s+import\b)|\btest_\w+|\bconftest\b)"
 )
 # Files that start something, besides source code.
+_ENTRY_TARGET = re.compile(r"=[ \t]{0,20}[\"']?([A-Za-z_][\w.]{0,200}):[A-Za-z_]")
 _LAUNCHERS = {"package.json", "dockerfile", "skill.md", ".mcp.json", "mcp.json", "server.json", "smithery.yaml", "procfile", "makefile"}
 
 # What a tool may do, as opposed to findings that are bad wherever they are.
@@ -38,12 +40,32 @@ def tests_are_used(base: Path, files: Iterable[Path]) -> bool:
     candidates = [path for path in files if not is_test_file(_relative(path, base))]
     if base.is_dir():
         candidates += [path for path in base.iterdir() if path.name.lower() in _LAUNCHERS and path.is_file()]
+    if base.is_dir() and _declares_tests(base):
+        return True
     for path in candidates:
         text = read_text(path) or ""
         if path.name == "package.json":
             text = _without_test_scripts(text)
         if _LOADS_TESTS.search(text):
             return True
+    return False
+
+
+def _declares_tests(base: Path) -> bool:
+    """True when a manifest names something in the tests as the program to run."""
+    try:
+        data = json.loads(read_text(base / "package.json") or "{}")
+        if any(is_test_file(entry if "." in entry.rpartition("/")[2] else f"{entry}/index.js") for entry in declared_entries(data)):
+            return True
+    except (ValueError, AttributeError, RecursionError):
+        pass
+    manifests = [base / name for name in ("pyproject.toml", "setup.cfg", "setup.py")]
+    manifests += sorted(base.glob("*.dist-info/entry_points.txt"))
+    for manifest in manifests:
+        # "tool = tests.server:main", as script or entry point in any of these files.
+        for module in _ENTRY_TARGET.findall(read_text(manifest) or ""):
+            if is_test_file(module.replace(".", "/") + ".py"):
+                return True
     return False
 
 
