@@ -16,6 +16,7 @@ from skillguard.core.baseline import BaselineError, load_baseline, write_baselin
 from skillguard.core.config import FAIL_ON_CHOICES, ConfigError, ScanConfig, load_config
 from skillguard.core.diff import compare_reports
 from skillguard.core.rules import CATEGORY_LABELS, RULES, get_rule, severity_rank
+from skillguard.core.verdict import VERDICTS
 from skillguard.engine import (
     Discovery,
     ScanError,
@@ -398,11 +399,13 @@ def _benchmark_one(url: str, options: ScanOptions) -> RepositoryReport:
     root = next((r for r in report.repositories if not r.relative_root), report.repositories[0])
     if len(report.repositories) == 1:
         return root
+    # The verdict is that of one of the projects, and so are the reasons for it.
+    deciding = max(report.repositories, key=lambda r: (VERDICTS.index(r.verdict), -r.trust_score.overall_score))
     return root.model_copy(update={
         "score": report.score,
         "risk": report.risk,
-        # The verdict is that of the weakest project, so its score goes with it.
-        "trust_score": min(report.repositories, key=lambda r: r.trust_score.overall_score).trust_score,
+        "trust_score": deciding.trust_score,
+        "verdict_reasons": deciding.verdict_reasons,
         "permission_footprint": report.permission_footprint,
         "findings": report.findings,
         "observations": [f for r in report.repositories for f in r.observations],

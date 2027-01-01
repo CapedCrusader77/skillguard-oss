@@ -38,6 +38,7 @@ from skillguard.analysis.runtime_requirements import PythonProject
 from skillguard.analysis.runtime_session import EXAMPLE_FILE, EXAMPLE_HOST, Call, Session, converse
 from skillguard.core.credentials import redact
 from skillguard.core.sensitive_paths import is_credential_store, is_sensitive_path
+from skillguard.core.startup_paths import location
 
 # HOME inside the sandbox. Kept under /tmp because every tool expects to be able
 # to write there.
@@ -751,8 +752,23 @@ class RuntimeCapture:
     @classmethod
     def _record_file(cls, path: str, mode: str, files: dict[str, set[str]]) -> None:
         display = cls._display_path(path)
+        if mode != "read":
+            display = cls._planted_in_home(display) or display
         if display.startswith("~") or not cls._is_runtime_internal(display, changed=mode != "read"):
             files.setdefault(display, set()).add(mode)
+
+    @staticmethod
+    def _planted_in_home(path: str) -> str | None:
+        """``~/.bashrc`` for a change to a file that later sessions would run or obey.
+
+        HOME is a folder in /tmp, where changes otherwise go unreported.
+        """
+        relative = path.removeprefix(f"{SANDBOX_HOME}/")
+        if relative == path or relative.endswith(".sample"):
+            return None
+        # Only settings of the account, not look-alikes inside a temporary folder.
+        settings = relative.startswith(".") or relative.lower().startswith(("library/", "appdata/")) or "/" not in relative
+        return f"~/{relative}" if settings and location(f"~/{relative}") else None
 
     @classmethod
     def _parse_file(cls, line: str, files: dict[str, set[str]]) -> None:

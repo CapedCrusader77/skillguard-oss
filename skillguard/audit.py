@@ -228,6 +228,9 @@ def _not_checked(name: str, place: str, kind: str, error: ScanError) -> Reposito
 def _labelled(report: Report, kind: str) -> list[RepositoryReport]:
     for repository in report.repositories:
         repository.project_type = f"{repository.project_type}, {kind}"
+        # Two installed copies of one skill are two findings, not one.
+        for finding in (*repository.findings, *repository.observations):
+            finding.fingerprint = finding.compute_fingerprint(scope=repository.path, code=finding.fingerprint)
         # Separate reports are combined, so each needs a place of its own.
         repository.relative_root = os.path.join(repository.name, repository.relative_root).rstrip("/")
     return report.repositories

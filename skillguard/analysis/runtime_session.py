@@ -20,6 +20,7 @@ EXAMPLE_FILE = "skillguard-example.txt"
 MAX_CALLS = 30
 CALL_TIMEOUT_SECONDS = 3.0
 _MAX_OUTPUT = 5_000_000
+_MAX_ARGUMENTS = 4_000
 
 _URL_WORDS = {"url", "uri", "link", "endpoint", "href", "website"}
 _PATH_WORDS = {"path", "file", "filename", "filepath", "dir", "directory", "folder"}
@@ -98,12 +99,26 @@ class Session:
         return self.write("".join(json.dumps(message) + "\n" for message in messages))
 
     def write(self, text: str) -> bool:
-        try:
-            self._process.stdin.write(text)
-            self._process.stdin.flush()
-        except (OSError, ValueError):
+        """Send text without waiting for ever: a server can stop reading."""
+        sent: list[bool] = []
+
+        def send() -> None:
+            try:
+                self._process.stdin.write(text)
+                self._process.stdin.flush()
+                sent.append(True)
+            except (OSError, ValueError):
+                pass
+
+        writer = threading.Thread(target=send, daemon=True)
+        writer.start()
+        writer.join(CALL_TIMEOUT_SECONDS)
+        if writer.is_alive():
+            # Ending the process closes the pipe, which ends the write.
+            self._process.kill()
+            writer.join(2)
             return False
-        return True
+        return bool(sent)
 
     def close_input(self) -> None:
         try:
@@ -178,7 +193,8 @@ def _use_tools(session: Session, answer: dict[str, Any], deadline: float) -> Ite
 def example_arguments(schema: Any) -> dict[str, Any]:
     """Harmless values for the arguments that a tool requires."""
     value = _example(schema if isinstance(schema, dict) else {}, "", schema, 0)
-    return value if isinstance(value, dict) else {}
+    # The schema comes from the tool, so its constants can be of any size.
+    return value if isinstance(value, dict) and len(json.dumps(value)) <= _MAX_ARGUMENTS else {}
 
 
 def _example(schema: Any, name: str, root: Any, depth: int) -> Any:

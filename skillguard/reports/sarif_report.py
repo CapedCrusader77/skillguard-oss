@@ -25,8 +25,9 @@ def build_sarif(report: Report) -> dict[str, Any]:
     """Convert a report. LOW findings only describe capabilities and are left out."""
     results: list[dict[str, Any]] = []
     used: list[str] = []
+    inside = _folder_in_checkout(report.metadata.target if report.metadata else "")
     for repository in report.repositories:
-        prefix = f"{repository.relative_root}/" if repository.relative_root else ""
+        prefix = inside + (f"{repository.relative_root}/" if repository.relative_root else "")
         for finding in (*repository.findings, *repository.observations):
             if finding.severity.upper() == "LOW":
                 continue
@@ -49,6 +50,22 @@ def build_sarif(report: Report) -> dict[str, Any]:
             "results": results,
         }],
     }
+
+
+def _folder_in_checkout(target: str) -> str:
+    """"skills/" when a subfolder of a Git checkout was scanned.
+
+    GitHub reads the addresses in a report from the root of the repository.
+    """
+    try:
+        scanned = Path(target).resolve() if target and "://" not in target else None
+        if scanned is None or not scanned.exists():
+            return ""
+        folder = scanned.parent if scanned.is_file() else scanned
+        root = next((parent for parent in (folder, *folder.parents) if (parent / ".git").exists()), None)
+    except OSError:
+        return ""
+    return "" if root is None or root == folder else f"{folder.relative_to(root).as_posix()}/"
 
 
 def _rule(rule_id: str) -> dict[str, Any]:

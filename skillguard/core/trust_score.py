@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from skillguard.analysis.models import BehaviorProfile
 from skillguard.analysis.project_profiler import Capability, ProjectProfiler, ProjectType
+from skillguard.core.rules import severity_rank
 from skillguard.models.finding import Finding
 
 
@@ -86,7 +87,8 @@ def calculate_trust_score(
     for trust_cat, id_counts in category_findings.items():
         deduction = 0
         for fid, count in id_counts.items():
-            severity = next(f.severity for f in findings if f.id == fid)
+            # The worst of the counted findings of this rule, whatever came first.
+            severity = min((f.severity for f in security_findings if f.id == fid), key=severity_rank)
             base_ded = SEVERITY_DEDUCTIONS.get(severity.upper(), 0)
 
             if count >= 2:
