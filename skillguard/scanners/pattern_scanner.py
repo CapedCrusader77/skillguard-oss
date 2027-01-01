@@ -182,7 +182,7 @@ _QUOTED = re.compile(r"(?<!\\)\"((?:[^\"\\\n]|\\.){0,2000})\"|(?<!\\)'((?:[^'\\\
 _DOUBLE_QUOTED = r"(?<!\\)\"(?:[^\"\\\n]|\\.){0,4000}\""
 _TEXTS = {True: re.compile(_DOUBLE_QUOTED + r"|(?<!\\)'(?:[^'\\\n]|\\.){0,4000}'"), False: re.compile(_DOUBLE_QUOTED)}
 # Raw strings may hold quotes, and '"' is one character.
-_RUST_TEXTS = re.compile(r'(?<![\w])b?r(#{1,8})"(?:(?!"\1)[^\n]){0,4000}"\1|' + r"'(?:\\.|[^'\\\n])'|" + _DOUBLE_QUOTED)
+_RUST_TEXTS = re.compile(r'(?<![\w])b?r(#{1,8})"(?:(?!"\1)[^\n]){0,500}"\1|' + r"'(?:\\.|[^'\\\n])'|" + _DOUBLE_QUOTED)
 _RUST_LITERALS = re.compile(_DOUBLE_QUOTED + r"|'[{}]'")
 _HOME = re.compile(r"\b(?:UserHomeDir|home_dir|homeDirectory\w*|homeDirectoryForCurrentUser|SpecialFolder\.UserProfile|Dir\.home|expand_path)\b|\"(?:HOME|USERPROFILE|user\.home)\"")
 

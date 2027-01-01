@@ -167,7 +167,11 @@ def _template_end(source: str, start: int) -> int:
 
 def _holds_comment_marks(source: str, start: int) -> bool:
     """True for ``if (x) /[/*]/``, where reading "/" as division would start a comment."""
-    literal = _RE_REGEX.match(source, start)
+    # Looked for first, because trying every "/" as a regex costs too much.
+    window = source[start:start + 200]
+    if "/*" not in window[1:] and "//" not in window[1:]:
+        return False
+    literal = _RE_REGEX.match(window)
     return bool(literal) and ("/*" in literal.group(0)[1:-1] or "//" in literal.group(0)[1:-1])
 
 

@@ -54,6 +54,18 @@ A rewrite of most of the scanner, and of everything you see.
 - A folder or README that mentioned SkillGuard, "cli tool", or "static analysis" got a more lenient result.
 - The scan of a repository could load Python modules from it when run as a GitHub Action.
 
+Found in review, before release:
+
+- A link planted in a project could make `--verify-runtime` overwrite a file of the person scanning it.
+- A pull request could run its own code in the GitHub Action, and a project's `.npmrc` could run a program with network
+  access during the sandboxed installation.
+- Whole folders could be left out and the result still said Safe: skills without code, hidden folders, scripts without
+  an extension, and build output named as `dist/index`. Files that cannot be read are now reported.
+- Code could be passed off as a comment, hidden in `tests/`, in a method with a common name, or behind a deeply nested
+  or oddly typed configuration file.
+- The sandbox did not report changes to startup files in the home directory, and a server that stopped reading could
+  hang a run.
+
 ## 0.1.0
 
 First release.
