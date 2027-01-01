@@ -235,9 +235,11 @@ def _described_strings(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
             first = node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
                 yield first, first.value.value
-        elif isinstance(node, ast.keyword) and node.arg in _PYTHON_TEXT_KEYWORDS:
-            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                yield node.value, node.value.value
+        elif (
+            isinstance(node, ast.keyword) and node.arg in _PYTHON_TEXT_KEYWORDS
+            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        ):
+            yield node.value, node.value.value
 
 
 class _Reporter:
