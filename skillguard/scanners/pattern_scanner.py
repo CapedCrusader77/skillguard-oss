@@ -52,6 +52,8 @@ class Language:
     block_comments: bool = True
     # Quotes that hold text. In Rust and Swift a single quote does not.
     quotes: str = "\"'`"
+    # Ordinary text in quotes may run over several lines.
+    multiline: bool = False
 
 
 LANGUAGES = {language.name: language for language in (
@@ -78,7 +80,7 @@ LANGUAGES = {language.name: language for language in (
         (NO_TLS, r"\bdanger_accept_invalid_(?:certs|hostnames)\s*\(\s*true"),
         (ENVIRONMENT, r"\benv::vars?(?:_os)?\s*\(|\benvy::from_env"),
         (LOADS, r"\blibloading::|\bLibrary::new\s*\("),
-    )), quotes="\""),
+    )), quotes="\"", multiline=True),
     Language("Java", _table((
         (RUNS, r"\bgetRuntime\s*\(\s*\)\s*\.\s*exec\s*\(|\bProcessBuilder\s*\("),
         (READS, r"\bFiles\.(?:read\w*|lines|newBufferedReader|newInputStream)\s*\(|\bnew\s+(?:FileInputStream|FileReader)\s*\("),
@@ -119,7 +121,7 @@ LANGUAGES = {language.name: language for language in (
         (ENVIRONMENT, r"\bENV\s*(?:\[|\.fetch|\.to_h|\.each)"),
         (EVALUATES, r"(?<![\w.])eval[\s(]+[^\s)]|\.(?:instance_eval|class_eval)\s*\("),
         (DESERIALIZES, r"\bMarshal\.load\b|\bYAML\.(?:unsafe_load|load)\s*\("),
-    )), line_comments=("#",), block_comments=False),
+    )), line_comments=("#",), block_comments=False, multiline=True),
     Language("PHP", _table((
         (RUNS, r"(?<![\w>:$])(?:exec|shell_exec|system|passthru|proc_open|popen|pcntl_exec)\s*\("),
         (READS, r"(?<![\w>:$])(?:file_get_contents|fopen|readfile|file)\s*\("),
@@ -132,7 +134,7 @@ LANGUAGES = {language.name: language for language in (
         (ENVIRONMENT, r"(?<![\w>:$])getenv\s*\(|\$_ENV\b"),
         (EVALUATES, r"(?<![\w>:$])(?:eval|create_function)\s*\("),
         (DESERIALIZES, r"(?<![\w>:$])unserialize\s*\("),
-    )), line_comments=("//", "#")),
+    )), line_comments=("//", "#"), multiline=True),
     Language("Swift", _table((
         (RUNS, r"\bProcess\s*\(\s*\)|\bNSTask\b|\bposix_spawn\w*\s*\("),
         (READS, r"\bString\s*\(\s*contentsOf\w*:|\bData\s*\(\s*contentsOf:|\bcontents\s*\(\s*atPath:"),
@@ -179,6 +181,8 @@ _SHELL_ARGUMENT = re.compile(r"\"(?:/bin/|/usr/bin/)?(?:ba|z|da)?sh\"\s*,\s*\"-l
 _QUOTED = re.compile(r"(?<!\\)\"((?:[^\"\\\n]|\\.){0,2000})\"|(?<!\\)'((?:[^'\\\n]|\\.){0,2000})'|`([^`\n]{0,2000})`")
 _DOUBLE_QUOTED = r"(?<!\\)\"(?:[^\"\\\n]|\\.){0,4000}\""
 _TEXTS = {True: re.compile(_DOUBLE_QUOTED + r"|(?<!\\)'(?:[^'\\\n]|\\.){0,4000}'"), False: re.compile(_DOUBLE_QUOTED)}
+# Raw strings may hold quotes, and '"' is one character.
+_RUST_TEXTS = re.compile(r'(?<![\w])b?r(#{1,8})"(?:(?!"\1)[^\n]){0,4000}"\1|' + r"'(?:\\.|[^'\\\n])'|" + _DOUBLE_QUOTED)
 _RUST_LITERALS = re.compile(_DOUBLE_QUOTED + r"|'[{}]'")
 _HOME = re.compile(r"\b(?:UserHomeDir|home_dir|homeDirectory\w*|homeDirectoryForCurrentUser|SpecialFolder\.UserProfile|Dir\.home|expand_path)\b|\"(?:HOME|USERPROFILE|user\.home)\"")
 
@@ -206,7 +210,7 @@ class PatternScanner:
         if self.definition.name == "Rust":
             code = _without_rust_tests(code)
         active = [pattern for pattern in self.definition.patterns if pattern.needs is None or pattern.needs.search(code)]
-        texts = _TEXTS["'" in self.definition.quotes]
+        texts = _RUST_TEXTS if self.definition.name == "Rust" else _TEXTS["'" in self.definition.quotes]
         writes = any(pattern.rule_id in _IS_WRITE and pattern.expression.search(code) for pattern in active)
 
         for number, line in enumerate(code.splitlines(), 1):
@@ -262,40 +266,65 @@ class PatternScanner:
         self.findings.append(finding)
 
 
+_RUST_RAW = re.compile(r"\bb?r(#{0,8})$")
+
+
 def blank_comments(source: str, language: Language) -> str:
     """Remove comments and keep line numbers. Text in quotes is left alone."""
     starts = [re.escape(mark) for mark in language.line_comments] + ([r"/\*"] if language.block_comments else [])
+    if language.name == "Rust":
+        # '"' is one character, not the start of a text.
+        starts.append(r"'(?:\\.|[^'\\\n])'")
     following = re.compile("|".join([*starts, f"[{language.quotes}]"]))
     output: list[str] = []
     index = 0
+    unclosed = False
     while match := following.search(source, index):
         output.append(source[index:match.start()])
         token, index = match.group(0), match.end()
         if token == "/*":
-            end = source.find("*/", index)
-            end = len(source) if end == -1 else end + 2
-            output.append("\n" * source.count("\n", index, end) or " ")
+            end = -1 if unclosed else source.find("*/", index)
+            if end == -1:
+                # Something was read wrongly. Keeping the text hides nothing.
+                unclosed, end = True, index
+                output.append(token)
+            else:
+                end += 2
+                output.append("\n" * source.count("\n", index, end) or " ")
         elif token in language.line_comments:
             end = source.find("\n", index)
             end = len(source) if end == -1 else end
+        elif len(token) > 1:
+            end = index
+            output.append(token)
         else:
-            end = _text_end(source, index, token)
+            end = _text_end(source, match.start(), language)
             output.append(source[match.start():end])
         index = end
     output.append(source[index:])
     return "".join(output)
 
 
-def _text_end(source: str, index: int, quote: str) -> int:
+def _text_end(source: str, start: int, language: Language) -> int:
+    """Where the text that opens at ``start`` ends."""
+    quote, index = source[start], start + 1
     if quote == "`":
         end = source.find("`", index)
         return index if end == -1 else end + 1
+    if source.startswith('"""', start):
+        end = source.find('"""', start + 3)
+        return len(source) if end == -1 else end + 3
+    multiline = language.multiline or source[start - 1:start] == "@"  # C# @"..."
+    hashes = _RUST_RAW.search(source, max(0, start - 10), start) if language.name == "Rust" else None
+    if hashes:
+        end = source.find('"' + hashes.group(1), index)
+        return len(source) if end == -1 else end + 1 + len(hashes.group(1))
     while index < len(source):
         char = source[index]
         if char == "\\":
             index += 2
             continue
-        if char in (quote, "\n"):
+        if char == quote or (char == "\n" and not multiline):
             return index + (char == quote)
         index += 1
     return min(index, len(source))

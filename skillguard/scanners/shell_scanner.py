@@ -31,6 +31,28 @@ RE_REVERSE_SHELL = re.compile(
     r"|\bsocat\b[^\n]{0,1000}\bexec:",
     re.I,
 )
+_RE_IN_QUOTES = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+
+
+def _without_operators_in_quotes(text: str) -> str:
+    """Hide "&" and ";" that do not end a command: in a URL in quotes, or in "2>&1"."""
+    text = _RE_IN_QUOTES.sub(lambda match: match.group(0).replace("&", "_").replace(";", "_"), text)
+    return text.replace(">&", ">_").replace("&>", "_>")
+
+
+class _Command:
+    """A pattern for a whole command line, which stops at "&" and ";" that separate commands."""
+
+    def __init__(self, pattern: re.Pattern[str]):
+        self.pattern = pattern
+
+    def search(self, text: str) -> re.Match[str] | None:
+        # Lengths stay the same, so positions in the result are those of the text.
+        return self.pattern.search(_without_operators_in_quotes(text))
+
+
+RE_DOWNLOAD_TO_SHELL = _Command(RE_DOWNLOAD_TO_SHELL)
+RE_DECODE_TO_SHELL = _Command(RE_DECODE_TO_SHELL)
 _RE_UPLOAD = re.compile(
     r"\b(?:curl|wget)\b[^\n]{0,1000}(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|--post-data|--post-file)[=\s]+(?P<body>[^\n]*)", re.I
 )

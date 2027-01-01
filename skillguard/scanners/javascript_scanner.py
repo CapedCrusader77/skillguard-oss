@@ -85,6 +85,8 @@ def strip_comments(source: str) -> str:
     output: list[str] = []
     index, length = 0, len(source)
     significant = "\n"
+    # Set when a "/*" has no end, so that the next one is not searched for again.
+    unclosed = False
     while index < length:
         plain = _RE_PLAIN.match(source, index)
         if plain:
@@ -101,14 +103,24 @@ def strip_comments(source: str) -> str:
             index = length if end == -1 else end
             continue
         if pair == "/*":
-            end = source.find("*/", index + 2)
-            end = length if end == -1 else end + 2
-            output.append("\n" * source.count("\n", index, end) or " ")
-            index = end
+            end = -1 if unclosed else source.find("*/", index + 2)
+            if end == -1:
+                # A mistake in valid code, so something was read wrongly. Keeping
+                # the text is safe; blanking the rest of the file would not be.
+                unclosed = True
+                output.append(pair)
+                index += 2
+                continue
+            output.append("\n" * source.count("\n", index, end + 2) or " ")
+            index = end + 2
             continue
-        if source[index] != "/":
+        if source[index] == "`":
+            end = _template_end(source, index)
+        elif source[index] != "/":
             end = _string_end(source, index)
-        elif significant in _REGEX_PRECEDERS or _REGEX_KEYWORDS.search("".join(output[-2:])[-20:].rstrip()):
+        elif significant in _REGEX_PRECEDERS or _REGEX_KEYWORDS.search("".join(output[-2:])[-20:].rstrip()) or (
+            significant == ")" and _holds_comment_marks(source, index)
+        ):
             end = _regex_end(source, index)
         else:
             end = index + 1
@@ -116,6 +128,47 @@ def strip_comments(source: str) -> str:
         significant = source[end - 1]
         index = end
     return "".join(output)
+
+
+def _template_end(source: str, start: int) -> int:
+    """End of a template literal, following ``${ }`` and the templates inside it."""
+    # True stands for a template, a number for the open braces of "${".
+    stack: list[bool | int] = [True]
+    index = start + 1
+    while index < len(source):
+        char = source[index]
+        if stack[-1] is True:
+            if char == "\\":
+                index += 2
+                continue
+            if char == "`":
+                stack.pop()
+                if not stack:
+                    return index + 1
+            elif source.startswith("${", index):
+                stack.append(1)
+                index += 2
+                continue
+        elif char in "'\"":
+            index = _string_end(source, index)
+            continue
+        elif char == "`":
+            stack.append(True)
+        elif char == "{":
+            stack[-1] += 1
+        elif char == "}":
+            stack[-1] -= 1
+            if not stack[-1]:
+                stack.pop()
+        index += 1
+    # Never closed: the rest stays as it is, which hides nothing.
+    return len(source)
+
+
+def _holds_comment_marks(source: str, start: int) -> bool:
+    """True for ``if (x) /[/*]/``, where reading "/" as division would start a comment."""
+    literal = _RE_REGEX.match(source, start)
+    return bool(literal) and ("/*" in literal.group(0)[1:-1] or "//" in literal.group(0)[1:-1])
 
 
 def _string_end(source: str, start: int) -> int:

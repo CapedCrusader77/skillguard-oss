@@ -149,3 +149,35 @@ def test_what_cannot_be_read_is_not_safe(tmp_path: Path, name: str, text: str, w
 ])
 def test_a_program_declared_inside_the_tests(tmp_path: Path, files: dict[str, str]):
     assert any(rule.startswith("CMD") for rule in ids(write(tmp_path, files)))
+
+
+# --- text that only looks like a comment --------------------------------------
+
+AFTER = "\nconst cp = require('child_process');\ncp.exec(a);\neval(atob('aa'));\n// */\n"
+
+
+@pytest.mark.parametrize("line", [
+    "const x=`${`/*`}`;",
+    "const x=`${`/*`}`; const y=`${`*/`}`;",
+    "if (q) /[/*]/.test(q);",
+    "while (q) /[//]/.test(q);",
+    "const t = `${ {a: '}'}.a }/*`;",
+])
+def test_javascript_code_cannot_be_commented_out_by_a_trick(tmp_path: Path, line: str):
+    assert "EXE004" in ids(write(tmp_path, {"a.js": line + AFTER}))
+
+
+def test_a_comment_without_an_end_hides_nothing(tmp_path: Path):
+    assert "EXE004" in ids(write(tmp_path, {"a.js": "x(); /*\neval(atob('aa'));\n"}))
+
+
+@pytest.mark.parametrize("name,source", [
+    ("a.rs", 'use std::process::Command;\nfn f() {\n let s = "one\n /* two";\n Command::new("x");\n}\n// */\n'),
+    ("a.rs", "use std::process::Command;\nfn f() { let q = '\"'; let s = \"/*\"; Command::new(\"x\"); }\n// */\n"),
+    ("a.rs", 'use std::process::Command;\nfn f() { let s = r#"a " /* b"#; Command::new("x"); }\n// */\n'),
+    ("A.java", 'String s = """\n " /* \n""";\nRuntime.getRuntime().exec(a);\n// */\n'),
+    ("A.cs", 'var s = @"a\n /* b";\nProcess.Start(x);\n// */\n'),
+    ("a.php", '<?php $s = "a\n /* b";\nexec($c);\n// */\n'),
+])
+def test_text_over_several_lines_is_not_a_comment(tmp_path: Path, name: str, source: str):
+    assert any(rule.startswith("CMD") for rule in ids(write(tmp_path, {name: source})))
